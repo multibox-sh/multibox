@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Pick an OpenShell sandbox from a curses menu and focus or open its kitty window.
+
+If a kitty window carrying the user var sandbox=<name> already exists, it is
+focused. Otherwise a new OS window is created running `openshell sandbox
+connect <name>` (labelled sandbox=<name>), plus a second window in the same tab
+running `/bin/bash` via `openshell sandbox exec` (labelled
+sandbox_shell=<name>). The tab gets the layouts tall and stack, and starts in
+tall.
+
+Needs kitty remote control (allow_remote_control + listen_on in kitty.conf).
+Intended to run from a keybinding, e.g.:
+
+    map kitty_mod+o launch --type=overlay
+        --color background=#0000aa --color foreground=#ffffff
+        /path/to/kitty-select-sandbox
+
+(all on one line in kitty.conf).
+"""
+
+import curses
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+CONNECT_VAR = "sandbox"
+SHELL_VAR = "sandbox_shell"
+LAYOUTS = ["tall", "stack"]
+
+
+class Error(Exception):
+    pass
+
+
+def find_exe(name):
+    path = shutil.which(name)
+    if path:
+        return path
+    # Keybinding-launched processes may not have the Homebrew PATH.
+    for d in ("/opt/homebrew/bin", "/usr/local/bin",
+              "/Applications/kitty.app/Contents/MacOS"):
+        candidate = os.path.join(d, name)
+        if os.access(candidate, os.X_OK):
+            return candidate
+    raise Error(f"Can't find '{name}' in PATH")
+
+
+def run(args):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True)
+    except OSError as e:
+        raise Error(f"Failed to run {args[0]}: {e}")
+    if result.returncode != 0:
+        msg = result.stderr.strip() or result.stdout.strip()
+        raise Error(f"{' '.join(args)} failed: {msg}")
+    return result.stdout
+
+
+# --------------------------------------------------------------------------
+# Data gathering
+
+
+def list_sandboxes(openshell):
+    sandboxes = []
+    token = ""
+    while True:
+        args = [openshell, "sandbox", "list", "-o", "json"]
+        if token:
+            args += ["--page-token", token]
+        out = run(args)
+        try:
+            data = json.loads(out)
+        except json.JSONDecodeError as e:
+            raise Error(f"Can't parse 'openshell sandbox list' output: {e}")
+        sandboxes.extend(data.get("sandboxes") or [])
+        token = data.get("next_page_token") or ""
+        if not token:
+            break
+    sandboxes.sort(key=lambda s: s.get("name", ""))
+    return sandboxes
+
+
+def kitty_windows(kitten):
+    """Yield every window dict from `kitten @ ls`."""
+    try:
+        state = json.loads(run([kitten, "@", "ls"]))
+    except json.JSONDecodeError as e:
+        raise Error(f"Can't parse 'kitten @ ls' output: {e}")
+    for os_window in state:
+        for tab in os_window.get("tabs", []):
+            for window in tab.get("windows", []):
+                yield window
+
+
+def windows_by_var(windows, var):
+    """Map value of user var `var` -> window id (first match wins)."""
+    result = {}
+    for window in windows:
+        value = (window.get("user_vars") or {}).get(var)
+        if value is not None:
+            result.setdefault(value, window["id"])
+    return result
+
+
+# --------------------------------------------------------------------------
+# Menu
+
+
+def menu(stdscr, sandboxes, open_names):
+    """Show a centered menu; return the chosen sandbox name or None."""
+    curses.curs_set(0)
+    stdscr.keypad(True)
+
+    # Keep the terminal's own colors (set them with `launch --color ...` to
+    # avoid a flash), with a black-on-cyan highlight bar.
+    normal_attr = curses.A_NORMAL
+    highlight_attr = curses.A_REVERSE
+    if curses.has_colors():
+        curses.use_default_colors()
+        curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
+        highlight_attr = curses.color_pair(1)
+    stdscr.bkgd(" ", normal_attr)
+
+    selectable = [s.get("phase") == "Ready" for s in sandboxes]
+    selectable_idx = [i for i, ok in enumerate(selectable) if ok]
+
+    name_w = max([len(s.get("name", "")) for s in sandboxes] + [4])
+    phase_w = max([len(s.get("phase", "")) for s in sandboxes] + [5])
+
+    def row_text(s):
+        mark = "●" if s.get("name") in open_names else " "
+        return (f" {mark} {s.get('name', ''):<{name_w}}  "
+                f"{s.get('phase', ''):<{phase_w}}  {s.get('created_at', '')} ")
+
+    title = " OpenShell sandboxes "
+    footer = " ↑/↓ move · Enter select · q quit "
+    if not selectable_idx:
+        footer = " No Ready sandboxes · q quit "
+    content_w = max([len(row_text(s)) for s in sandboxes]
+                    + [len(title), len(footer)])
+
+    current = selectable_idx[0] if selectable_idx else -1
+    top = 0
+
+    while True:
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        # Leave a 1-cell margin for the border around the whole screen.
+        box_w = max(4, min(content_w + 2, w - 2))
+        visible = max(1, min(len(sandboxes), h - 6))
+        box_h = visible + 4
+        y0 = max(1, (h - box_h) // 2)
+        x0 = max(1, (w - box_w) // 2)
+
+        if current >= 0:
+            if current < top:
+                top = current
+            elif current >= top + visible:
+                top = current - visible + 1
+
+        try:
+            stdscr.box()
+            win = stdscr.derwin(min(box_h, h - y0), box_w, y0, x0)
+            win.bkgd(" ", normal_attr)
+            win.box()
+            win.addnstr(0, max(1, (box_w - len(title)) // 2), title,
+                        box_w - 2, normal_attr | curses.A_BOLD)
+            for row in range(visible):
+                i = top + row
+                if i >= len(sandboxes):
+                    break
+                if i == current:
+                    attr = highlight_attr
+                elif not selectable[i]:
+                    attr = normal_attr | curses.A_DIM
+                else:
+                    attr = normal_attr
+                text = row_text(sandboxes[i]).ljust(box_w - 2)
+                win.addnstr(row + 2, 1, text, box_w - 2, attr)
+            win.addnstr(box_h - 1, max(1, (box_w - len(footer)) // 2),
+                        footer, box_w - 2, normal_attr | curses.A_DIM)
+        except curses.error:
+            pass  # terminal too small; draw what fits
+        stdscr.refresh()
+
+        key = stdscr.getch()
+        if key in (ord("q"), 27):  # q / Esc
+            return None
+        if not selectable_idx:
+            continue
+        pos = selectable_idx.index(current)
+        if key in (curses.KEY_UP, ord("k")):
+            current = selectable_idx[max(0, pos - 1)]
+        elif key in (curses.KEY_DOWN, ord("j")):
+            current = selectable_idx[min(len(selectable_idx) - 1, pos + 1)]
+        elif key in (curses.KEY_HOME, ord("g")):
+            current = selectable_idx[0]
+        elif key in (curses.KEY_END, ord("G")):
+            current = selectable_idx[-1]
+        elif key in (curses.KEY_ENTER, 10, 13):
+            return sandboxes[current]["name"]
+
+
+# --------------------------------------------------------------------------
+# Kitty actions
+
+
+def open_sandbox(kitten, openshell, name):
+    connect_id = run([
+        kitten, "@", "launch",
+        "--type=os-window",
+        f"--var={CONNECT_VAR}={name}",
+        f"--title={name}",
+        openshell, "sandbox", "connect", name,
+    ]).strip()
+    tab = f"window_id:{connect_id}"
+
+    run([kitten, "@", "set-enabled-layouts", "--match", tab, *LAYOUTS])
+    run([kitten, "@", "goto-layout", "--match", tab, LAYOUTS[0]])
+
+    run([
+        kitten, "@", "launch",
+        "--match", tab,
+        "--type=window",
+        "--keep-focus",
+        f"--var={SHELL_VAR}={name}",
+        f"--title={name}",
+        openshell, "sandbox", "exec", "-n", name, "--", "/bin/bash",
+    ])
+    run([kitten, "@", "focus-window", "--match", f"id:{connect_id}"])
+
+
+def main():
+    os.environ.setdefault("ESCDELAY", "25")
+    try:
+        openshell = find_exe("openshell")
+        kitten = find_exe("kitten")
+
+        sandboxes = list_sandboxes(openshell)
+        if not sandboxes:
+            raise Error("No sandboxes found")
+
+        windows = list(kitty_windows(kitten))
+        connect_windows = windows_by_var(windows, CONNECT_VAR)
+        shell_windows = windows_by_var(windows, SHELL_VAR)
+        open_names = set(connect_windows) | set(shell_windows)
+
+        name = curses.wrapper(menu, sandboxes, open_names)
+        if name is None:
+            return 0
+
+        # Re-read kitty state: windows may have changed while the menu was up.
+        windows = list(kitty_windows(kitten))
+        window_id = (windows_by_var(windows, CONNECT_VAR).get(name)
+                     or windows_by_var(windows, SHELL_VAR).get(name))
+        if window_id is not None:
+            run([kitten, "@", "focus-window", "--match", f"id:{window_id}"])
+        else:
+            open_sandbox(kitten, openshell, name)
+        return 0
+    except Error as e:
+        print(f"kitty-select-sandbox: {e}", file=sys.stderr)
+        # When run as an overlay the window would vanish before the error
+        # could be read.
+        if sys.stdin.isatty():
+            try:
+                input("Press Enter to close...")
+            except (EOFError, KeyboardInterrupt):
+                pass
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
