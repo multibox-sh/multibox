@@ -1,0 +1,716 @@
+#!/usr/bin/env python3
+"""mbox - manage OpenShell development sandboxes.
+
+    mbox select --kitty
+    mbox create [-i/--interactive] [--claude|--codex|--bare] [<project>/<task>]
+
+`select --kitty` shows a curses menu of sandboxes. Choosing one focuses the
+kitty window labelled sandbox=<name>, or opens a new OS window with
+`openshell sandbox connect` plus an `openshell sandbox exec -- /bin/bash`
+window (labelled sandbox_shell=<name>) in tall/stack layouts. Press `n` in the
+menu to create a new sandbox: it is created in a new OS window, and the bash
+window is added once the sandbox is Ready.
+
+`create` builds the container image from the files next to this script if
+they are newer than the image, then creates the sandbox running
+entrypoint.sh, which clones <project>, checks out branch <task> and starts
+the chosen client. With -i, a form asks for anything not given.
+
+Install by symlinking this file into your PATH. kitty needs remote control
+(allow_remote_control + listen_on in kitty.conf). For a popup:
+
+    map kitty_mod+o launch --type=overlay
+        --color background=#0000aa --color foreground=#ffffff
+        mbox select --kitty
+
+(all on one line in kitty.conf).
+"""
+
+import argparse
+import curses
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+SCRIPT_PATH = os.path.realpath(__file__)
+SCRIPT_DIR = os.path.dirname(SCRIPT_PATH)
+
+PROJECTS = {
+    "linux-mcp-server": {
+        "repo": "https://github.com/rhel-lightspeed/linux-mcp-server.git",
+        "prefix": "mcp",
+    },
+}
+CLIENTS = ["claude", "codex", "bare"]
+
+# https://github.com/ai-openshell/openshell/issues/4631
+MAX_NAME_LEN = 19
+SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+
+# Files the image is built from; a rebuild happens if any is newer.
+CONTAINER_FILES = ["Containerfile", "bashrc", "entrypoint.sh", "policy.yaml"]
+ENTRYPOINT = "/usr/local/bin/entrypoint.sh"
+
+CONNECT_VAR = "sandbox"
+SHELL_VAR = "sandbox_shell"
+LAYOUTS = ["tall", "stack"]
+
+READY_TIMEOUT = 30 * 60
+READY_POLL = 2
+
+
+class Error(Exception):
+    pass
+
+
+def find_exe(name):
+    path = shutil.which(name)
+    if path:
+        return path
+    # Keybinding-launched processes may not have the full PATH.
+    for d in ("/opt/homebrew/bin", "/usr/local/bin", "/opt/podman/bin",
+              "/Applications/kitty.app/Contents/MacOS"):
+        candidate = os.path.join(d, name)
+        if os.access(candidate, os.X_OK):
+            return candidate
+    raise Error(f"Can't find '{name}' in PATH")
+
+
+def run(args, **kwargs):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, **kwargs)
+    except OSError as e:
+        raise Error(f"Failed to run {args[0]}: {e}")
+    if result.returncode != 0:
+        msg = result.stderr.strip() or result.stdout.strip()
+        raise Error(f"{' '.join(args)} failed: {msg}")
+    return result.stdout
+
+
+def hold():
+    """Keep a popup/new window open so an error can be read."""
+    if sys.stdin.isatty():
+        try:
+            input("Press Enter to close...")
+        except (EOFError, KeyboardInterrupt):
+            pass
+
+
+# --------------------------------------------------------------------------
+# Sandbox specs
+
+
+class Spec:
+    """What to create: project, task slug and client."""
+
+    def __init__(self, project=None, slug="", client=None):
+        self.project = project
+        self.slug = slug
+        self.client = client
+
+    @property
+    def prefix(self):
+        return PROJECTS[self.project]["prefix"]
+
+    @property
+    def name(self):
+        return f"{self.prefix}-{self.slug}"
+
+    @property
+    def max_slug(self):
+        return MAX_NAME_LEN - len(self.prefix) - 1
+
+    def problem(self, existing=()):
+        """Return a description of what's wrong, or None if valid."""
+        if self.project not in PROJECTS:
+            return (f"Unknown project '{self.project}' "
+                    f"(known: {', '.join(PROJECTS)})")
+        if not self.slug:
+            return "A task name is required"
+        if not SLUG_RE.match(self.slug):
+            return ("Task names may only contain a-z, 0-9 and '-', "
+                    "and can't start or end with '-'")
+        if len(self.name) > MAX_NAME_LEN:
+            return (f"Sandbox name '{self.name}' is too long "
+                    f"({len(self.name)} > {MAX_NAME_LEN} characters)")
+        if self.client not in CLIENTS:
+            return f"Choose a client: {', '.join(CLIENTS)}"
+        if self.name in existing:
+            return f"Sandbox '{self.name}' already exists"
+        return None
+
+    def args(self):
+        return [f"--{self.client}", f"{self.project}/{self.slug}"]
+
+
+def parse_target(target):
+    project, sep, slug = target.partition("/")
+    if not sep:
+        raise Error(f"Expected <project>/<task>, got '{target}'")
+    return project, slug
+
+
+# --------------------------------------------------------------------------
+# OpenShell and kitty state
+
+
+def list_sandboxes(openshell):
+    sandboxes = []
+    token = ""
+    while True:
+        args = [openshell, "sandbox", "list", "-o", "json"]
+        if token:
+            args += ["--page-token", token]
+        out = run(args)
+        try:
+            data = json.loads(out)
+        except json.JSONDecodeError as e:
+            raise Error(f"Can't parse 'openshell sandbox list' output: {e}")
+        sandboxes.extend(data.get("sandboxes") or [])
+        token = data.get("next_page_token") or ""
+        if not token:
+            break
+    sandboxes.sort(key=lambda s: s.get("name", ""))
+    return sandboxes
+
+
+def kitty_windows(kitten):
+    """Return every window dict from `kitten @ ls`."""
+    try:
+        state = json.loads(run([kitten, "@", "ls"]))
+    except json.JSONDecodeError as e:
+        raise Error(f"Can't parse 'kitten @ ls' output: {e}")
+    return [window
+            for os_window in state
+            for tab in os_window.get("tabs", [])
+            for window in tab.get("windows", [])]
+
+
+def windows_by_var(windows, var):
+    """Map value of user var `var` -> window id (first match wins)."""
+    result = {}
+    for window in windows:
+        value = (window.get("user_vars") or {}).get(var)
+        if value is not None:
+            result.setdefault(value, window["id"])
+    return result
+
+
+# --------------------------------------------------------------------------
+# Curses UI
+
+
+def init_curses(stdscr):
+    """Common setup; returns the highlight attribute."""
+    curses.curs_set(0)
+    stdscr.keypad(True)
+    if curses.has_colors():
+        curses.use_default_colors()
+        curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
+        return curses.color_pair(1)
+    return curses.A_REVERSE
+
+
+def put(win, y, x, text, attr=curses.A_NORMAL):
+    """addnstr clipped to the window, ignoring errors."""
+    width = win.getmaxyx()[1] - x - 1
+    if width > 0:
+        try:
+            win.addnstr(y, x, text, width, attr)
+        except curses.error:
+            pass
+
+
+def draw_frame(stdscr, inner_h, inner_w, title, footer):
+    """Clear, draw a border around the screen and a centered box.
+
+    Returns the box window (None if the terminal is too small).
+    """
+    stdscr.erase()
+    h, w = stdscr.getmaxyx()
+    box_w = min(inner_w + 2, w - 2)
+    box_h = min(inner_h + 2, h - 2)
+    if box_w < 4 or box_h < 3:
+        return None
+    y0 = (h - box_h) // 2
+    x0 = (w - box_w) // 2
+    try:
+        stdscr.box()
+        win = stdscr.derwin(box_h, box_w, y0, x0)
+        win.box()
+    except curses.error:
+        return None
+    put(win, 0, max(1, (box_w - len(title)) // 2), title, curses.A_BOLD)
+    put(win, box_h - 1, max(1, (box_w - len(footer)) // 2), footer,
+        curses.A_DIM)
+    return win
+
+
+def is_enter(key):
+    return key in (curses.KEY_ENTER, 10, 13)
+
+
+def select_menu(stdscr, sandboxes, open_names):
+    """Returns ("open", name), ("create", Spec) or None."""
+    highlight = init_curses(stdscr)
+    existing = {s.get("name") for s in sandboxes}
+
+    selectable = [s.get("phase") == "Ready" for s in sandboxes]
+    selectable_idx = [i for i, ok in enumerate(selectable) if ok]
+
+    name_w = max([len(s.get("name", "")) for s in sandboxes] + [4])
+    phase_w = max([len(s.get("phase", "")) for s in sandboxes] + [5])
+
+    def row_text(s):
+        mark = "●" if s.get("name") in open_names else " "
+        return (f" {mark} {s.get('name', ''):<{name_w}}  "
+                f"{s.get('phase', ''):<{phase_w}}  {s.get('created_at', '')} ")
+
+    title = " OpenShell sandboxes "
+    footer = " ↑/↓ move · Enter open · n new · q quit "
+    empty = " No sandboxes yet - press n to create one "
+    content_w = max([len(row_text(s)) for s in sandboxes]
+                    + [len(title), len(footer), len(empty)])
+
+    current = selectable_idx[0] if selectable_idx else -1
+    top = 0
+
+    while True:
+        h, w = stdscr.getmaxyx()
+        n_rows = max(1, len(sandboxes))
+        visible = max(1, min(n_rows, h - 6))
+        if current >= 0:
+            if current < top:
+                top = current
+            elif current >= top + visible:
+                top = current - visible + 1
+
+        win = draw_frame(stdscr, visible + 2, content_w, title, footer)
+        if win:
+            if not sandboxes:
+                put(win, 2, 1, empty, curses.A_DIM)
+            for row in range(visible):
+                i = top + row
+                if i >= len(sandboxes):
+                    break
+                if i == current:
+                    attr = highlight
+                elif not selectable[i]:
+                    attr = curses.A_DIM
+                else:
+                    attr = curses.A_NORMAL
+                put(win, row + 2, 1,
+                    row_text(sandboxes[i]).ljust(content_w), attr)
+        stdscr.refresh()
+
+        key = stdscr.getch()
+        if key in (ord("q"), 27):  # q / Esc
+            return None
+        if key == ord("n"):
+            spec = create_form(stdscr, highlight, Spec(), existing)
+            curses.curs_set(0)
+            if spec:
+                return ("create", spec)
+            continue
+        if not selectable_idx:
+            continue
+        pos = selectable_idx.index(current)
+        if key in (curses.KEY_UP, ord("k")):
+            current = selectable_idx[max(0, pos - 1)]
+        elif key in (curses.KEY_DOWN, ord("j")):
+            current = selectable_idx[min(len(selectable_idx) - 1, pos + 1)]
+        elif key in (curses.KEY_HOME, ord("g")):
+            current = selectable_idx[0]
+        elif key in (curses.KEY_END, ord("G")):
+            current = selectable_idx[-1]
+        elif is_enter(key):
+            return ("open", sandboxes[current]["name"])
+
+
+def create_form(stdscr, highlight, spec, existing):
+    """Edit `spec` in a form. Returns the Spec, or None if cancelled."""
+    projects = list(PROJECTS)
+    spec = Spec(spec.project, spec.slug, spec.client)
+    if spec.project not in PROJECTS:
+        spec.project = projects[0]
+    if spec.client not in CLIENTS:
+        spec.client = CLIENTS[0]
+    spec.slug = spec.slug[:spec.max_slug]
+
+    PROJECT, TASK, CLIENT, CREATE, CANCEL = range(5)
+    focus = TASK
+    error = ""
+
+    title = " New sandbox "
+    footer = " Tab/↑/↓ move · ←/→ change · Enter create · Esc cancel "
+    label_w = 10
+    client_w = sum(len(c) + 6 for c in CLIENTS)
+    inner_w = max(len(footer) + 2,
+                  label_w + 4 + max(len(p) for p in projects) + 4,
+                  label_w + 4 + client_w,
+                  label_w + 4 + MAX_NAME_LEN + 10)
+
+    while True:
+        win = draw_frame(stdscr, 10, inner_w, title, footer)
+        cursor = None
+        if win:
+            x = 3
+            vx = x + label_w
+
+            def label(y, text, field):
+                attr = curses.A_BOLD if focus == field else curses.A_NORMAL
+                put(win, y, x, text, attr)
+
+            label(2, "Project", PROJECT)
+            put(win, 2, vx, f"‹ {spec.project} ›",
+                highlight if focus == PROJECT else curses.A_NORMAL)
+
+            label(3, "Task", TASK)
+            field = spec.slug.ljust(spec.max_slug, "_")
+            put(win, 3, vx, field,
+                highlight if focus == TASK else curses.A_NORMAL)
+            if focus == TASK:
+                cursor = (3, vx + len(spec.slug))
+
+            label(4, "Client", CLIENT)
+            cx = vx
+            for c in CLIENTS:
+                text = f"({'•' if c == spec.client else ' '}) {c}"
+                attr = curses.A_NORMAL
+                if c == spec.client and focus == CLIENT:
+                    attr = highlight
+                put(win, 4, cx, text, attr)
+                cx += len(text) + 3
+
+            put(win, 6, x, "Sandbox", curses.A_DIM)
+            count = f"{len(spec.name)}/{MAX_NAME_LEN}"
+            put(win, 6, vx, f"{spec.name}  ({count})", curses.A_DIM)
+
+            buttons = [(CREATE, "[ Create ]"), (CANCEL, "[ Cancel ]")]
+            total = sum(len(b) for _, b in buttons) + 3
+            bx = max(1, (inner_w + 2 - total) // 2)
+            for fid, text in buttons:
+                put(win, 8, bx, text,
+                    highlight if focus == fid else curses.A_NORMAL)
+                bx += len(text) + 3
+
+            if error:
+                put(win, 9, max(1, (inner_w + 2 - len(error)) // 2), error,
+                    curses.A_BOLD)
+
+        if cursor:
+            by, bx = win.getbegyx()
+            try:
+                stdscr.move(by + cursor[0], bx + cursor[1])
+                curses.curs_set(1)
+            except curses.error:
+                curses.curs_set(0)
+        else:
+            curses.curs_set(0)
+        stdscr.refresh()
+
+        key = stdscr.getch()
+        if key == curses.KEY_RESIZE:
+            continue
+        error = ""
+
+        if key == 27:  # Esc
+            return None
+        if key in (9, curses.KEY_DOWN):  # Tab
+            focus = (focus + 1) % 5
+        elif key in (curses.KEY_BTAB, curses.KEY_UP):
+            focus = (focus - 1) % 5
+        elif is_enter(key):
+            if focus == CANCEL:
+                return None
+            error = spec.problem(existing) or ""
+            if not error:
+                return spec
+        elif key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            step = 1 if key == curses.KEY_RIGHT else -1
+            if focus == PROJECT:
+                i = (projects.index(spec.project) + step) % len(projects)
+                spec.project = projects[i]
+                spec.slug = spec.slug[:spec.max_slug]
+            elif focus == CLIENT:
+                i = (CLIENTS.index(spec.client) + step) % len(CLIENTS)
+                spec.client = CLIENTS[i]
+            elif focus in (CREATE, CANCEL):
+                focus = CANCEL if focus == CREATE else CREATE
+        elif focus == TASK:
+            if key in (curses.KEY_BACKSPACE, 127, 8):
+                spec.slug = spec.slug[:-1]
+            elif key == 21:  # Ctrl-U
+                spec.slug = ""
+            elif 32 <= key < 127:
+                ch = chr(key).lower()
+                if ch in " _":
+                    ch = "-"
+                if not re.match(r"[a-z0-9-]", ch):
+                    curses.beep()
+                elif len(spec.slug) >= spec.max_slug:
+                    error = f"Task names are limited to {spec.max_slug} characters"
+                else:
+                    spec.slug += ch
+
+
+# --------------------------------------------------------------------------
+# Kitty actions
+
+
+def set_layouts(kitten, tab_match):
+    run([kitten, "@", "set-enabled-layouts", "--match", tab_match, *LAYOUTS])
+    run([kitten, "@", "goto-layout", "--match", tab_match, LAYOUTS[0]])
+
+
+def launch_shell_window(kitten, openshell, name, tab_match):
+    run([
+        kitten, "@", "launch",
+        "--match", tab_match,
+        "--type=window",
+        "--keep-focus",
+        f"--var={SHELL_VAR}={name}",
+        f"--title={name}",
+        openshell, "sandbox", "exec", "-n", name, "--", "/bin/bash",
+    ])
+
+
+def open_sandbox(kitten, openshell, name):
+    connect_id = run([
+        kitten, "@", "launch",
+        "--type=os-window",
+        f"--var={CONNECT_VAR}={name}",
+        f"--title={name}",
+        openshell, "sandbox", "connect", name,
+    ]).strip()
+    tab = f"window_id:{connect_id}"
+    set_layouts(kitten, tab)
+    launch_shell_window(kitten, openshell, name, tab)
+    run([kitten, "@", "focus-window", "--match", f"id:{connect_id}"])
+
+
+def launch_create_window(kitten, spec):
+    """Open an OS window running `mbox create`; it adds the shell window."""
+    window_id = run([
+        kitten, "@", "launch",
+        "--type=os-window",
+        f"--var={CONNECT_VAR}={spec.name}",
+        f"--title={spec.name}",
+        sys.executable, SCRIPT_PATH, "create", "--kitty-shell-window",
+        *spec.args(),
+    ]).strip()
+    set_layouts(kitten, f"window_id:{window_id}")
+
+
+def add_shell_when_ready(openshell, kitten, name, window_id):
+    """Thread body: wait for the sandbox to be Ready, then add the shell."""
+    deadline = time.time() + READY_TIMEOUT
+    while time.time() < deadline:
+        time.sleep(READY_POLL)
+        try:
+            sandboxes = list_sandboxes(openshell)
+        except Error:
+            continue
+        phase = next((s.get("phase") for s in sandboxes
+                      if s.get("name") == name), None)
+        if phase == "Ready":
+            try:
+                launch_shell_window(kitten, openshell, name,
+                                    f"window_id:{window_id}")
+            except Error:
+                pass
+            return
+        if phase == "Error":
+            return
+
+
+# --------------------------------------------------------------------------
+# Creating sandboxes
+
+
+def ensure_image(project):
+    """Build <project>-openshell if any container file is newer than it."""
+    image = f"{project}-openshell"
+    podman = find_exe("podman")
+    try:
+        file_time = max(os.stat(os.path.join(SCRIPT_DIR, f)).st_mtime
+                        for f in CONTAINER_FILES)
+    except OSError as e:
+        raise Error(f"Missing container file: {e}")
+
+    result = subprocess.run(
+        [podman, "image", "inspect", "--format", "{{.Created.Unix}}", image],
+        capture_output=True, text=True)
+    out = result.stdout.strip()
+    image_time = int(out) if result.returncode == 0 and out.isdigit() else 0
+
+    if file_time > image_time:
+        cmd = [podman, "build", "-t", image, SCRIPT_DIR]
+        print("+ " + shlex.join(cmd), file=sys.stderr)
+        if subprocess.call(cmd) != 0:
+            raise Error("Image build failed")
+    return image
+
+
+def git_config(key):
+    git = find_exe("git")
+    value = run([git, "-C", SCRIPT_DIR, "config", "--get", key]).strip()
+    if not value:
+        raise Error(f"git config {key} is not set")
+    return value
+
+
+def create_sandbox(spec, kitty_shell_window=False):
+    openshell = find_exe("openshell")
+    existing = {s.get("name") for s in list_sandboxes(openshell)}
+    problem = spec.problem(existing)
+    if problem:
+        raise Error(problem)
+
+    if kitty_shell_window:
+        kitten = find_exe("kitten")
+        window_id = os.environ.get("KITTY_WINDOW_ID")
+        if not window_id:
+            raise Error("--kitty-shell-window must be run inside kitty")
+
+    image = ensure_image(spec.project)
+    user_name = git_config("user.name")
+    user_email = git_config("user.email")
+
+    cmd = [
+        openshell, "sandbox", "create",
+        "--from", f"localhost/{image}",
+        "--provider", f"github-{spec.project}",
+        "--provider", "enmaas",
+        "--env", f"GIT_AUTHOR_NAME={user_name}",
+        "--env", f"GIT_AUTHOR_EMAIL={user_email}",
+        "--env", f"GIT_COMMITTER_NAME={user_name}",
+        "--env", f"GIT_COMMITTER_EMAIL={user_email}",
+        "--env", f"SBOX_CLIENT={spec.client}",
+        "--env", f"SBOX_REPO={PROJECTS[spec.project]['repo']}",
+        "--env", f"SBOX_TASK={spec.slug}",
+        "--name", spec.name,
+        "--", ENTRYPOINT,
+    ]
+    print("+ " + shlex.join(cmd), file=sys.stderr)
+
+    if not kitty_shell_window:
+        os.execv(cmd[0], cmd)
+
+    threading.Thread(target=add_shell_when_ready,
+                     args=(openshell, kitten, spec.name, window_id),
+                     daemon=True).start()
+    rc = subprocess.call(cmd)
+    if rc != 0:
+        print(f"mbox: openshell sandbox create exited with status {rc}",
+              file=sys.stderr)
+        hold()
+    return rc
+
+
+# --------------------------------------------------------------------------
+# Subcommands
+
+
+def cmd_select(args):
+    openshell = find_exe("openshell")
+    kitten = find_exe("kitten")
+
+    sandboxes = list_sandboxes(openshell)
+    windows = kitty_windows(kitten)
+    open_names = (set(windows_by_var(windows, CONNECT_VAR))
+                  | set(windows_by_var(windows, SHELL_VAR)))
+
+    result = curses.wrapper(select_menu, sandboxes, open_names)
+    if result is None:
+        return 0
+    action, value = result
+    if action == "create":
+        launch_create_window(kitten, value)
+        return 0
+
+    name = value
+    # Re-read kitty state: windows may have changed while the menu was up.
+    windows = kitty_windows(kitten)
+    window_id = (windows_by_var(windows, CONNECT_VAR).get(name)
+                 or windows_by_var(windows, SHELL_VAR).get(name))
+    if window_id is not None:
+        run([kitten, "@", "focus-window", "--match", f"id:{window_id}"])
+    else:
+        open_sandbox(kitten, openshell, name)
+    return 0
+
+
+def cmd_create(args):
+    spec = Spec(client=args.client)
+    if args.target:
+        spec.project, spec.slug = parse_target(args.target)
+
+    if args.interactive:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise Error("--interactive needs a terminal")
+        existing = {s.get("name")
+                    for s in list_sandboxes(find_exe("openshell"))}
+
+        def form(stdscr):
+            return create_form(stdscr, init_curses(stdscr), spec, existing)
+
+        spec = curses.wrapper(form)
+        if spec is None:
+            return 0
+    elif not args.target or not args.client:
+        raise Error("Specify --claude, --codex or --bare and <project>/<task>"
+                    " (or use -i)")
+
+    return create_sandbox(spec, kitty_shell_window=args.kitty_shell_window)
+
+
+def main():
+    os.environ.setdefault("ESCDELAY", "25")
+
+    parser = argparse.ArgumentParser(
+        prog="mbox", description="Manage OpenShell development sandboxes.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("select", help="Pick a sandbox and open it")
+    p.add_argument("--kitty", action="store_true", required=True,
+                   help="Open sandboxes in kitty windows (required)")
+    p.set_defaults(func=cmd_select, hold_on_error=True)
+
+    p = sub.add_parser("create", help="Create a new sandbox")
+    p.add_argument("-i", "--interactive", action="store_true",
+                   help="Fill in the details in a form")
+    group = p.add_mutually_exclusive_group()
+    for client in CLIENTS:
+        group.add_argument(f"--{client}", dest="client", action="store_const",
+                           const=client, help=f"Run {client} in the sandbox"
+                           if client != "bare" else "Just a shell")
+    p.add_argument("target", nargs="?", metavar="<project>/<task>",
+                   help=f"Project ({', '.join(PROJECTS)}) and task/branch name")
+    # Internal: used for the window opened from `select --kitty`.
+    p.add_argument("--kitty-shell-window", action="store_true",
+                   help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_create, hold_on_error=False)
+
+    args = parser.parse_args()
+    hold_on_error = args.hold_on_error or getattr(args, "kitty_shell_window",
+                                                  False)
+    try:
+        return args.func(args)
+    except Error as e:
+        print(f"mbox: {e}", file=sys.stderr)
+        if hold_on_error:
+            hold()
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

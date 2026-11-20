@@ -1,0 +1,30 @@
+id: enmaas
+display_name: Red Hat EnMaas
+description: Red Hat Engineering Model as a Service
+category: agent
+inference_capable: true
+
+credentials:
+  - name: api_key
+    description: EnMaas API key
+    env_vars: [ENMAAS_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+discovery:
+  credentials: [api_key]
+
+endpoints:
+  - host: api.enmaas.devshift.net
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  - /sandbox/.local/bin/claude
+  - /sandbox/.local/share/claude/versions/*
+  - /usr/bin/codex
+  - /usr/local/bin/codex
+  - /usr/lib/node_modules/@openai/**
