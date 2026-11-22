@@ -42,6 +42,30 @@ MultiBox is opinionated
 1. [podman](https://podman.io/) is used as for running Containers, both on Linux and on MacOS
 1. [OpenShell](https://github.com/NVIDIA/OpenShell) is used with the podman backend to run sandboxes.
 
+## Installation
+
+MultiBox is written in Rust. With a [Rust toolchain](https://rustup.rs/) installed:
+
+```sh
+cargo install --path .
+```
+
+This installs `mbox` into `~/.cargo/bin`. The sandbox container image files
+(`containers/sandbox/`) are embedded in the binary; the image is rebuilt
+automatically when they change.
+
+## Usage
+
+```sh
+# Create a sandbox for a task (branch) in a project, running an agent
+mbox sandbox create --claude linux-mcp-server/fix-the-bug
+# ... or fill in the details in a form
+mbox sandbox create -i
+
+# Pick a sandbox and open it in kitty (see below)
+mbox select --kitty
+```
+
 ## Workflow
 
 - Human writes a specification of a feature, in an GitHub issue, JIRA ticket, or simply a local markdown file
@@ -67,11 +91,15 @@ listen_on unix:/tmp/mykitty # MacOS
 # listen_on unix:@mykitty # Linux
 ```
 
+In the menu, Enter opens the selected sandbox (or focuses its existing windows), and `n` creates a new one.
+
 Then set up a global keybinding. On MacOS, install [skhd](https://github.com/asmvik/skhd), and in your ~/.skhdrc
 
 ```
 ctrl + shift - k : /opt/homebrew/bin/kitten @ --to "unix:$(echo /tmp/mykitty-*)" launch --type=os-panel --os-panel layer=top --os-panel edge=center-sized --os-panel lines=20 --os-panel columns=80  --os-panel focus-policy=on-demand --color background=#0000aa --color foreground=#ffffff mbox select --kitty
 ```
+
+(If `~/.cargo/bin` isn't in the PATH kitty uses, give the full path to `mbox`.)
 
 ## Creating OpenShell profiles providers (manual)
 
@@ -81,8 +109,8 @@ Currently, OpenShell providers and profiles need to be manually created
 # Make sure that ENMAAS_KEY and GITHUB_TOKEN exist in your environment. GITHUB_TOKEN should
 # be a PAT restricted to only read and create pull requests in the project repository
 
-openshell provider profile import --file enmaas.yaml
-openshell provider profile import --file github-rw.yaml
+openshell provider profile import --file providers/enmaas.yaml
+openshell provider profile import --file providers/github-rw.yaml
 openshell provider create --name enmaas --type enmaas --from-existing
 openshell provider create --name github-linux-mcp-server --type github-rw --from-existing
 ```

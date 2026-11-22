@@ -1,9 +1,3 @@
-## Rewrite in Rust
-
-This is going to get bigger - a single Python script is not going to do it.
-Rust offers easy distribution (single binary) and high performance when
-we need it (VM ssh proy)
-
 ## VMs
 
 ### Pull in and rewrite the mcpvm-vm-scripts code base

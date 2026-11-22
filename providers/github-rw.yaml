@@ -12,8 +12,6 @@ credentials:
     auth_style: bearer
     header_name: authorization
     query_param: ''
-discovery:
-  credentials: [api_token]
 # As compared to the normal github provider, we allow read-write
 # access to all of the GitHub REST/GraphQL API, and count on the
 # restrictions on our private access token

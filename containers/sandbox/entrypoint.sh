@@ -59,7 +59,7 @@ EOF
         exec /bin/bash "$@"
         ;;
     *)
-        print "Unknown \$SBOX_CLIENT value: $SBOX_CLIENT" 1>&2
+        echo "Unknown \$SBOX_CLIENT value: $SBOX_CLIENT" 1>&2
         exit 1
         ;;
 esac
