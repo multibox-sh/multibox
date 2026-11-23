@@ -6,13 +6,16 @@ use std::io::IsTerminal;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::argv;
-use crate::cli::{CreateArgs, SelectArgs};
+use crate::cli::{ConfigCommand, CreateArgs, SelectArgs, VmCommand, VmimageCommand};
+use crate::config::Config;
 use crate::exec::find_exe;
 use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
 use crate::openshell::{self, list_sandboxes};
+use crate::paths::Dirs;
 use crate::project::{Spec, parse_target};
 use crate::sandbox::{create_sandbox, existing_names};
 use crate::tui::{self, select::MenuAction};
+use crate::{vm, vmimage};
 
 pub fn select(_args: &SelectArgs) -> Result<i32> {
     let openshell = find_exe("openshell")?;
@@ -102,4 +105,53 @@ pub fn sandbox_create(args: &CreateArgs) -> Result<i32> {
     }
 
     create_sandbox(&spec, args.kitty_shell_window)
+}
+
+pub fn vm(cmd: &VmCommand) -> Result<i32> {
+    let dirs = Dirs::from_env()?;
+    match cmd {
+        VmCommand::Create { image, slug } => vm::create(&dirs, image, slug)?,
+        VmCommand::Start { slug } => vm::start(&dirs, slug)?,
+        VmCommand::Stop { slug } => vm::stop(&dirs, slug)?,
+        VmCommand::Delete { slug } => vm::delete(&dirs, slug)?,
+    }
+    Ok(0)
+}
+
+pub fn vmimage(cmd: &VmimageCommand) -> Result<i32> {
+    let dirs = Dirs::from_env()?;
+    match cmd {
+        VmimageCommand::Import {
+            description,
+            take,
+            name,
+            file,
+        } => vmimage::import(&dirs, name, description.as_deref(), file, *take)?,
+        VmimageCommand::Update { take, name, file } => vmimage::update(&dirs, name, file, *take)?,
+        VmimageCommand::List => vmimage::list(&dirs)?,
+        VmimageCommand::Delete { name } => vmimage::delete(&dirs, name)?,
+    }
+    Ok(0)
+}
+
+pub fn config(cmd: &ConfigCommand) -> Result<i32> {
+    let dirs = Dirs::from_env()?;
+    let mut config = Config::load(&dirs)?;
+    match cmd {
+        ConfigCommand::Get { key } => match config.get(key)? {
+            Some(value) => println!("{value}"),
+            None => return Ok(1),
+        },
+        ConfigCommand::Set { key, value } => {
+            config.set(key, value)?;
+            config.save()?;
+        }
+        ConfigCommand::Unset { key } => {
+            if !config.unset(key)? {
+                bail!("{key} is not set");
+            }
+            config.save()?;
+        }
+    }
+    Ok(0)
 }

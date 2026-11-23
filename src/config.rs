@@ -1,0 +1,286 @@
+//! The user configuration file, `~/.config/multibox/multibox.toml`.
+//!
+//! The file is edited with `toml_edit` so that comments and formatting
+//! survive changes made by `mbox`.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use toml_edit::{DocumentMut, Item, Key, TableLike, Value};
+
+use crate::paths::{Dirs, write_atomic};
+
+/// Configuration of a VM image (the pointer to the current image file is
+/// state, kept separately; see [`crate::vmimage`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmImageConfig {
+    pub description: String,
+    pub os: String,
+}
+
+pub struct Config {
+    path: PathBuf,
+    doc: DocumentMut,
+}
+
+fn parse_key(key: &str) -> Result<Vec<String>> {
+    let keys = Key::parse(key).with_context(|| format!("Invalid key '{key}'"))?;
+    if keys.is_empty() {
+        bail!("Invalid key '{key}'");
+    }
+    Ok(keys.iter().map(|k| k.get().to_string()).collect())
+}
+
+/// Render a leaf value: strings without quotes, other values as TOML.
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.value().clone(),
+        other => other.clone().decorated("", "").to_string(),
+    }
+}
+
+impl Config {
+    pub fn load(dirs: &Dirs) -> Result<Config> {
+        let path = dirs.config_file();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("Can't read {}", path.display())),
+        };
+        let doc = text
+            .parse::<DocumentMut>()
+            .with_context(|| format!("Can't parse {}", path.display()))?;
+        Ok(Config { path, doc })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        write_atomic(&self.path, self.doc.to_string().as_bytes())
+    }
+
+    fn item(&self, path: &[String]) -> Option<&Item> {
+        let mut item = self.doc.as_item();
+        for key in path {
+            item = item.as_table_like()?.get(key)?;
+        }
+        Some(item)
+    }
+
+    /// Value of the leaf at the dotted `key`, if set.
+    pub fn get(&self, key: &str) -> Result<Option<String>> {
+        let path = parse_key(key)?;
+        match self.item(&path) {
+            None | Some(Item::None) => Ok(None),
+            Some(Item::Value(v)) => Ok(Some(display_value(v))),
+            Some(_) => bail!("'{key}' is a table, not a value"),
+        }
+    }
+
+    /// Set the leaf at the dotted `key` to the string `value`, creating
+    /// tables as needed.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        let path = parse_key(key)?;
+        let (leaf, parents) = path.split_last().unwrap();
+        let mut table: &mut dyn TableLike = self.doc.as_table_mut();
+        for (i, name) in parents.iter().enumerate() {
+            let item = table.entry(name).or_insert_with(|| {
+                let mut t = toml_edit::Table::new();
+                // Intermediate tables don't need their own [header].
+                t.set_implicit(i + 1 < parents.len());
+                Item::Table(t)
+            });
+            table = item
+                .as_table_like_mut()
+                .with_context(|| format!("'{}' is not a table", path[..=i].join(".")))?;
+        }
+        if table.get(leaf).is_some_and(|i| !i.is_value()) {
+            bail!("'{key}' is a table, not a value");
+        }
+        table.insert(leaf, toml_edit::value(value));
+        Ok(())
+    }
+
+    /// Remove the leaf at the dotted `key`, and any tables left empty.
+    /// Returns false if it wasn't set.
+    pub fn unset(&mut self, key: &str) -> Result<bool> {
+        let path = parse_key(key)?;
+        if let Some(item) = self.item(&path)
+            && !item.is_value()
+        {
+            bail!("'{key}' is a table, not a value");
+        }
+        Ok(remove_path(self.doc.as_table_mut(), &path))
+    }
+
+    /// The string at `path`; integers etc. are accepted and rendered.
+    fn get_path(&self, path: &[&str]) -> Option<String> {
+        let path: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+        match self.item(&path)? {
+            Item::Value(v) => Some(display_value(v)),
+            _ => None,
+        }
+    }
+
+    /// The value at `key`, or an error explaining how to set it.
+    pub fn require(&self, key: &str) -> Result<String> {
+        let path: Vec<&str> = key.split('.').collect();
+        match self.get_path(&path).filter(|v| !v.is_empty()) {
+            Some(v) => Ok(v),
+            None => bail!("{key} is not set; set it with: mbox config set {key} <value>"),
+        }
+    }
+
+    pub fn vmimage_names(&self) -> Vec<String> {
+        self.doc
+            .get("vmimage")
+            .and_then(|i| i.as_table_like())
+            .map(|t| t.iter().map(|(k, _)| k.to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn vmimage(&self, name: &str) -> Option<VmImageConfig> {
+        self.item(&["vmimage".into(), name.into()])?
+            .as_table_like()?;
+        Some(VmImageConfig {
+            description: self
+                .get_path(&["vmimage", name, "description"])
+                .unwrap_or_default(),
+            os: self.get_path(&["vmimage", name, "os"]).unwrap_or_default(),
+        })
+    }
+
+    pub fn set_vmimage(&mut self, name: &str, image: &VmImageConfig) {
+        let vmimage = self
+            .doc
+            .entry("vmimage")
+            .or_insert_with(|| {
+                let mut t = toml_edit::Table::new();
+                t.set_implicit(true);
+                Item::Table(t)
+            })
+            .as_table_like_mut()
+            .expect("vmimage is a table");
+        let entry = vmimage.entry(name).or_insert(toml_edit::table());
+        let table = entry.as_table_like_mut().expect("image is a table");
+        table.insert("description", toml_edit::value(&image.description));
+        table.insert("os", toml_edit::value(&image.os));
+    }
+
+    /// Remove an image's configuration; returns false if it didn't exist.
+    pub fn remove_vmimage(&mut self, name: &str) -> bool {
+        let removed = self
+            .doc
+            .get_mut("vmimage")
+            .and_then(|i| i.as_table_like_mut())
+            .and_then(|t| t.remove(name))
+            .is_some();
+        if self
+            .doc
+            .get("vmimage")
+            .and_then(|i| i.as_table_like())
+            .is_some_and(|t| t.is_empty())
+        {
+            self.doc.remove("vmimage");
+        }
+        removed
+    }
+}
+
+fn remove_path(table: &mut dyn TableLike, path: &[String]) -> bool {
+    let (first, rest) = path.split_first().unwrap();
+    if rest.is_empty() {
+        return table.remove(first).is_some();
+    }
+    let Some(child) = table.get_mut(first).and_then(|i| i.as_table_like_mut()) else {
+        return false;
+    };
+    let removed = remove_path(child, rest);
+    if removed && child.is_empty() {
+        table.remove(first);
+    }
+    removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::test_dirs;
+
+    fn config(text: &str) -> Config {
+        Config {
+            path: PathBuf::from("/nonexistent"),
+            doc: text.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn get_set_unset() {
+        let mut c = config("# my settings\n[rhel]\norg_id = 1234 # numeric\n");
+        assert_eq!(c.get("rhel.org_id").unwrap().as_deref(), Some("1234"));
+        assert_eq!(c.require("rhel.org_id").unwrap(), "1234");
+        assert!(
+            c.require("rhel.activation_key")
+                .unwrap_err()
+                .to_string()
+                .contains("mbox config set rhel.activation_key")
+        );
+        c.set("rhel.activation_key", "key").unwrap();
+        assert_eq!(
+            c.doc.to_string(),
+            "# my settings\n[rhel]\norg_id = 1234 # numeric\nactivation_key = \"key\"\n"
+        );
+        assert!(c.get("rhel").is_err());
+        assert!(c.set("rhel", "x").is_err());
+        assert!(c.unset("rhel.org_id").unwrap());
+        assert!(!c.unset("rhel.org_id").unwrap());
+        assert!(c.unset("rhel.activation_key").unwrap());
+        // The comment belonged to the [rhel] header, so it goes too.
+        assert_eq!(c.doc.to_string(), "");
+    }
+
+    #[test]
+    fn nested_and_quoted() {
+        let mut c = config("");
+        c.set("vmimage.\"rhel-10.2\".description", "RHEL").unwrap();
+        assert_eq!(
+            c.doc.to_string(),
+            "[vmimage.\"rhel-10.2\"]\ndescription = \"RHEL\"\n"
+        );
+        assert_eq!(
+            c.vmimage("rhel-10.2"),
+            Some(VmImageConfig {
+                description: "RHEL".into(),
+                os: String::new()
+            })
+        );
+        assert!(c.get("a..b").is_err());
+    }
+
+    #[test]
+    fn vmimages() {
+        let mut c = config("[rhel]\norg_id = \"1\"\n");
+        let image = VmImageConfig {
+            description: "RHEL 10.2".into(),
+            os: "rhel".into(),
+        };
+        c.set_vmimage("rhel-10.2", &image);
+        c.set_vmimage("rhel-9.8", &image);
+        assert_eq!(c.vmimage_names(), ["rhel-10.2", "rhel-9.8"]);
+        assert_eq!(c.vmimage("rhel-10.2"), Some(image));
+        assert!(c.doc.to_string().contains("[vmimage.\"rhel-10.2\"]\n"));
+        assert!(!c.doc.to_string().contains("[vmimage]\n"));
+        assert!(c.remove_vmimage("rhel-10.2"));
+        assert!(!c.remove_vmimage("rhel-10.2"));
+        assert!(c.remove_vmimage("rhel-9.8"));
+        assert_eq!(c.doc.to_string(), "[rhel]\norg_id = \"1\"\n");
+    }
+
+    #[test]
+    fn load_save() {
+        let (_tmp, dirs) = test_dirs();
+        let mut c = Config::load(&dirs).unwrap();
+        c.set("rhel.org_id", "42").unwrap();
+        c.save().unwrap();
+        let c = Config::load(&dirs).unwrap();
+        assert_eq!(c.get("rhel.org_id").unwrap().as_deref(), Some("42"));
+    }
+}

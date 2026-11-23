@@ -1,9 +1,5 @@
 ## VMs
 
-### Pull in and rewrite the mcpvm-vm-scripts code base
-
-https://github.com/owtaylor/mcp-vm-scripts
-
 ### central daemon for vm control
 
 Have a Unix domain socket that you can connect to and make (jsonrpc?)
@@ -11,7 +7,7 @@ requests
 
 ### ssh proxy support
 
-Instead of the current system of using mDNS, use a proxy
+Instead of connecting to VMs by IP address, use a proxy
 
 ```
 Host \*.vm.test
@@ -61,6 +57,31 @@ We might also want to offer things like:
 
 - Local caching of packages
 - Ability to install from development repositories
+
+### Non-RHEL VM images
+
+Support Fedora, CentOS Stream, etc. The OS would be detected from the image
+basename, with `--os` to override it. Only RHEL gets subscription
+registration, and the libvirt os-variant mapping needs extending.
+
+### Importing VM images from a URL
+
+`mbox vmimage import [-d <description>] <image-name> <url>` downloads the
+image with progress, hashing it as it goes, and records the URL.
+`mbox vmimage update <image-name>` with no URL then re-downloads from the
+recorded URL. That is useful for operating systems with stable download
+URLs, but not for RHEL, whose portal links expire.
+
+## Shell completion
+
+`mbox completions <shell>` for bash/zsh, including dynamic completion of
+box names (sandboxes, VMs) and image names, e.g. via clap_complete's
+dynamic completion support.
+
+## Random box names
+
+An explicit flag, perhaps `--random-name`/`--rn`, to generate a slug such as
+`bold-whisk` (mcpvm used adjective-utensil names) instead of requiring one.
 
 ## Toolboxes
 

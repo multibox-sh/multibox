@@ -1,5 +1,7 @@
 //! Command-line definitions.
 
+use std::path::PathBuf;
+
 use clap::{Args, Parser, Subcommand};
 
 use crate::project::Client;
@@ -13,11 +15,82 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// List sandboxes and VMs
+    List,
     /// Pick a sandbox and open it in the terminal
     Select(SelectArgs),
     /// Manage OpenShell sandboxes
     #[command(subcommand)]
     Sandbox(SandboxCommand),
+    /// Manage virtual machines
+    #[command(subcommand)]
+    Vm(VmCommand),
+    /// Manage VM images
+    #[command(subcommand)]
+    Vmimage(VmimageCommand),
+    /// Get and set values in ~/.config/multibox/multibox.toml
+    #[command(subcommand)]
+    Config(ConfigCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VmCommand {
+    /// Create and start a new VM
+    Create {
+        /// Image to create the VM from (see 'mbox vmimage list')
+        #[arg(short, long)]
+        image: String,
+        /// Name of the VM (also its hostname)
+        slug: String,
+    },
+    /// Start a stopped VM
+    Start { slug: String },
+    /// Stop a running VM
+    Stop { slug: String },
+    /// Delete a VM and its disk
+    Delete { slug: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VmimageCommand {
+    /// Add a new image from a downloaded RHEL KVM guest image
+    Import {
+        /// Description of the image [default: e.g. "RHEL 10.2 (aarch64)"]
+        #[arg(short, long)]
+        description: Option<String>,
+        /// Move the file into multibox's storage instead of copying it
+        #[arg(long)]
+        take: bool,
+        /// Name for the image, e.g. rhel-10.2
+        name: String,
+        /// Image file, e.g. rhel-10.2-aarch64-kvm.qcow2
+        file: PathBuf,
+    },
+    /// Point an existing image at a new file
+    Update {
+        /// Move the file into multibox's storage instead of copying it
+        #[arg(long)]
+        take: bool,
+        name: String,
+        file: PathBuf,
+    },
+    /// List images
+    List,
+    /// Delete an image (data used by existing VMs is kept until they are deleted)
+    Delete { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print a value (exits with status 1 if unset)
+    Get {
+        /// Dotted key, e.g. rhel.org_id
+        key: String,
+    },
+    /// Set a value
+    Set { key: String, value: String },
+    /// Remove a value
+    Unset { key: String },
 }
 
 #[derive(Debug, Args)]

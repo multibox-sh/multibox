@@ -92,6 +92,18 @@ pub fn run(argv: &[OsString]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Run a command with its output going to the terminal; error if it fails.
+pub fn run_visible(argv: &[OsString]) -> Result<()> {
+    let program = argv[0].to_string_lossy();
+    let status = command(argv)
+        .status()
+        .with_context(|| format!("Failed to run {program}"))?;
+    if !status.success() {
+        bail!("{} failed ({status})", display(argv));
+    }
+    Ok(())
+}
+
 /// Print a command line to stderr as `+ cmd`.
 pub fn echo(argv: &[OsString]) {
     eprintln!("+ {}", display(argv));

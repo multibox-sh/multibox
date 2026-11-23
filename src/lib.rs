@@ -2,13 +2,18 @@
 
 pub mod cli;
 pub mod commands;
+pub mod config;
 pub mod exec;
 pub mod image;
 pub mod kitty;
+pub mod list;
 pub mod openshell;
+pub mod paths;
 pub mod project;
 pub mod sandbox;
 pub mod tui;
+pub mod vm;
+pub mod vmimage;
 
 use clap::Parser;
 
@@ -18,6 +23,10 @@ use cli::{Cli, Command, SandboxCommand};
 pub fn main() -> i32 {
     let cli = Cli::parse();
     let (result, hold_on_error) = match &cli.command {
+        Command::List => (list::list().map(|()| 0), false),
+        Command::Vm(cmd) => (commands::vm(cmd), false),
+        Command::Vmimage(cmd) => (commands::vmimage(cmd), false),
+        Command::Config(cmd) => (commands::config(cmd), false),
         Command::Select(args) => (commands::select(args), true),
         Command::Sandbox(SandboxCommand::Create(args)) => {
             (commands::sandbox_create(args), args.kitty_shell_window)

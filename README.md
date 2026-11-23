@@ -4,7 +4,7 @@ MultiBox (`mbox` for short), is a collection of utilities for maintaining develo
 
 - Sandboxes - isolated environments where an agent (or ocassionally a human) can work with protection against supply chain attacks or prompt injection stealing credentials.
 - Toolboxes - non-isolated environments that let a developer work in an environment that is not the same as a host system (planned)
-- Virtual Machines - full operating system environments. These are typically used for testing and experimentation - either by humans or agents (planned)
+- Virtual Machines - full operating system environments. These are typically used for testing and experimentation - either by humans or agents
 
 ## Features:
 
@@ -41,6 +41,8 @@ MultiBox is opinionated
 
 1. [podman](https://podman.io/) is used as for running Containers, both on Linux and on MacOS
 1. [OpenShell](https://github.com/NVIDIA/OpenShell) is used with the podman backend to run sandboxes.
+1. VMs use [vfkit](https://github.com/crc-org/vfkit) on MacOS (`brew install vfkit qemu`; macOS 13 or newer),
+   and libvirt/KVM on Linux (`virsh`, `virt-install`, `qemu-img`, `xorriso`, with access to `qemu:///system`).
 
 ## Installation
 
@@ -64,6 +66,12 @@ mbox sandbox create -i
 
 # Pick a sandbox and open it in kitty (see below)
 mbox select --kitty
+
+# Create a RHEL VM (see "Virtual machines" below)
+mbox vm create -i rhel-10.2 my-test
+
+# List sandboxes and VMs (with VM IP addresses)
+mbox list
 ```
 
 ## Workflow
@@ -121,4 +129,36 @@ If, say, ENMAAS_KEY changes, then:
 openshell provider update --name enmaas --from-existing
 ```
 
-to your ~/.ssh/config, direct ssh'ing to a vm as `ssh <name>.vm.test` is enabled.
+## Virtual machines
+
+VMs are created from RHEL KVM guest images, which you download from
+https://access.redhat.com/downloads/content/rhel (the aarch64 image on Apple
+Silicon Macs, x86_64 on Linux). VMs register with Red Hat using an
+[activation key](https://console.redhat.com/insights/connector/activation-keys):
+
+```sh
+mbox config set rhel.org_id 1234567
+mbox config set rhel.activation_key myuser-mbox
+
+# Add the image under a name; --take moves the file instead of copying it.
+# The description defaults to e.g. "RHEL 10.2 (aarch64)"; set one with -d.
+mbox vmimage import --take rhel-10.2 ~/Downloads/rhel-10.2-aarch64-kvm.qcow2
+# Later, point the name at a respun image
+mbox vmimage update --take rhel-10.2 ~/Downloads/rhel-10.2-aarch64-kvm.qcow2
+mbox vmimage list
+
+mbox vm create -i rhel-10.2 my-test   # prints the ssh command to connect
+mbox vm stop my-test
+mbox vm start my-test
+mbox vm delete my-test
+```
+
+The VM has a user with your login name, your `~/.ssh/id_ed25519.pub` (or
+`id_rsa.pub`) as its authorized key, and passwordless sudo. Connect to the
+address shown by `mbox list`. Host keys are not managed; each VM has new
+ones.
+
+Configuration lives in `~/.config/multibox/multibox.toml`; images and VMs in
+`~/.local/share/multibox/`. Image data stays around until no image or VM
+uses it. On MacOS, vfkit's output and the VM's serial console are logged to
+`vfkit.log` and `serial.log` in `~/.local/share/multibox/vms/<name>/`.
