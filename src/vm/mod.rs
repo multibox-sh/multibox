@@ -192,17 +192,6 @@ fn record(dirs: &Dirs, slug: &str) -> Result<VmRecord> {
     Ok(rec)
 }
 
-fn username() -> Result<String> {
-    if let Ok(user) = std::env::var("USER")
-        && !user.is_empty()
-    {
-        return Ok(user);
-    }
-    Ok(crate::exec::run(&crate::argv!["id", "-un"])?
-        .trim()
-        .to_string())
-}
-
 fn ssh_public_key() -> Result<String> {
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
     for name in ["id_ed25519.pub", "id_rsa.pub"] {
@@ -249,7 +238,6 @@ pub fn create(dirs: &Dirs, image_name: &str, slug: &str) -> Result<()> {
         org_id: config.require("rhel.org_id")?,
         activation_key: config.require("rhel.activation_key")?,
     };
-    let user = username()?;
     let ssh_key = ssh_public_key()?;
 
     let backend = Backend::host();
@@ -273,7 +261,7 @@ pub fn create(dirs: &Dirs, image_name: &str, slug: &str) -> Result<()> {
     let result = cloudinit::make_iso(
         &dir.join(ISO),
         &cloudinit::meta_data(slug),
-        &cloudinit::user_data(slug, &user, &ssh_key, Some(&rhel)),
+        &cloudinit::user_data(slug, &ssh_key, Some(&rhel)),
     )
     .and_then(|()| backend.create(dirs, &rec, &base));
     if let Err(e) = result {
@@ -284,8 +272,8 @@ pub fn create(dirs: &Dirs, image_name: &str, slug: &str) -> Result<()> {
     let deadline = Instant::now() + IP_TIMEOUT;
     loop {
         if let Some(ip) = backend.ip(&rec)? {
-            eprintln!("VM '{slug}' is booting; cloud-init may take a minute to finish.");
-            println!("ssh {user}@{ip}");
+            eprintln!("VM '{slug}' is booting at {ip}; cloud-init may take a minute to finish.");
+            println!("ssh {slug}.{}", ssh_proxy::DOMAIN);
             return Ok(());
         }
         if Instant::now() >= deadline {

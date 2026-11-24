@@ -18,13 +18,16 @@ pub fn meta_data(hostname: &str) -> String {
     format!("instance-id: {hostname}\nlocal-hostname: {hostname}\n")
 }
 
+/// The user created in every VM, with sudo and the host user's ssh key.
+pub const USER: &str = "mbox";
+
 /// The user-data document. It is written as JSON (which is valid YAML),
 /// so all values are properly escaped.
-pub fn user_data(hostname: &str, user: &str, ssh_key: &str, rhel: Option<&Rhel>) -> String {
+pub fn user_data(hostname: &str, ssh_key: &str, rhel: Option<&Rhel>) -> String {
     let mut doc = json!({
         "hostname": hostname,
         "users": [{
-            "name": user,
+            "name": USER,
             "groups": "wheel",
             "sudo": "ALL=(ALL) NOPASSWD:ALL",
             "shell": "/bin/bash",
@@ -94,12 +97,12 @@ mod tests {
             org_id: "123".into(),
             activation_key: "key \"x\"".into(),
         };
-        let text = user_data("test", "me", "ssh-ed25519 AAAA me@host", Some(&rhel));
+        let text = user_data("test", "ssh-ed25519 AAAA me@host", Some(&rhel));
         assert!(text.starts_with("#cloud-config\n{"));
         let doc: serde_json::Value =
             serde_json::from_str(text.strip_prefix("#cloud-config\n").unwrap()).unwrap();
         assert_eq!(doc["hostname"], "test");
-        assert_eq!(doc["users"][0]["name"], "me");
+        assert_eq!(doc["users"][0]["name"], "mbox");
         assert_eq!(
             doc["users"][0]["ssh_authorized_keys"][0],
             "ssh-ed25519 AAAA me@host"
@@ -107,11 +110,7 @@ mod tests {
         assert_eq!(doc["rh_subscription"]["activation-key"], "key \"x\"");
         assert_eq!(doc["rh_subscription"]["org"], "123");
         assert!(!text.contains("avahi"));
-        assert!(
-            user_data("t", "me", "k", None)
-                .find("rh_subscription")
-                .is_none()
-        );
+        assert!(user_data("t", "k", None).find("rh_subscription").is_none());
     }
 
     #[test]

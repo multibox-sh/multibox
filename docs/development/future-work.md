@@ -5,6 +5,13 @@
 Have a Unix domain socket that you can connect to and make (jsonrpc?)
 requests
 
+### Detect whether the ssh config is set up
+
+`mbox vm create` always suggests `ssh <slug>.mbox.test`, which only works
+with the `Host *.mbox.test` block from the README in `~/.ssh/config`. It
+could check (e.g. with `ssh -G <slug>.mbox.test`) and print the
+`mbox@<ip>` form, or setup instructions, when it isn't.
+
 ### Host keys for VMs
 
 `mbox vm ssh-proxy` hosts currently skip host key checking. If that turns

@@ -48,8 +48,10 @@ against a running VM; starting a stopped VM on connect has not been tested.
 
 - **Drop all mDNS**: no avahi package or runcmd, no `fqdn: <name>.local`,
   and no waiting on hostname resolution.
-- **Connect by IP**. `mbox list` shows the address of running VMs, and
-  `vm create` ends by printing `ssh <user>@<ip>`.
+- **Connect by IP**, at first. `mbox list` shows the address of running
+  VMs, and `vm create` printed `ssh <user>@<ip>`. Since `vm ssh-proxy` was
+  added, VMs have a fixed `mbox` user and `vm create` prints
+  `ssh <slug>.mbox.test`.
 - **No host key handling**:
   - no keyscan, and `~/.ssh/known_hosts` is never touched
   - the suggested ssh config turns off host key checking for the hosts
@@ -183,7 +185,7 @@ vms/<slug>/efi-vars, vfkit.pid, vfkit.log, serial.log   # vfkit only
     `#cloud-config` (JSON is valid YAML). This replaces the sed
     substitution, so values are properly escaped.
   - It sets the hostname, rh_subscription (requires the `rhel.*` config)
-    and the user with sudo and the ssh key, then disables cloud-init.
+    and a fixed `mbox` user with sudo and the ssh key, then disables cloud-init.
   - The ISO is still made with `hdiutil makehybrid` on macOS and `xorriso`
     on Linux.
 - **`vm create`**:
@@ -191,7 +193,7 @@ vms/<slug>/efi-vars, vfkit.pid, vfkit.log, serial.log   # vfkit only
     prerequisites
   - makes the VM directory, the ISO and `vm.json`, then creates and starts
     the VM
-  - waits up to 60s for an IP, then prints `ssh <user>@<ip>`
+  - waits up to 60s for an IP, then prints `ssh <slug>.mbox.test`
   - if it fails after the directory exists, it tells the user to run
     `mbox vm delete <slug>`
 - **vfkit**:

@@ -147,29 +147,32 @@ mbox vmimage import --take rhel-10.2 ~/Downloads/rhel-10.2-aarch64-kvm.qcow2
 mbox vmimage update --take rhel-10.2 ~/Downloads/rhel-10.2-aarch64-kvm.qcow2
 mbox vmimage list
 
-mbox vm create -i rhel-10.2 my-test   # prints the ssh command to connect
+mbox vm create -i rhel-10.2 my-test   # then: ssh my-test.mbox.test
 mbox vm stop my-test
 mbox vm start my-test
 mbox vm delete my-test
 ```
 
-The VM has a user with your login name, your `~/.ssh/id_ed25519.pub` (or
-`id_rsa.pub`) as its authorized key, and passwordless sudo. You can connect
-to the address shown by `mbox list`. Alternatively, add this to
-`~/.ssh/config`:
+To connect to VMs by name, add this to `~/.ssh/config`:
 
 ```
 Host *.mbox.test
+    User mbox
     ProxyCommand mbox vm ssh-proxy %h %p
     StrictHostKeyChecking no
     UserKnownHostsFile /dev/null
     LogLevel ERROR
 ```
 
-Then `ssh my-test.mbox.test` connects by VM name, starting the VM if it is
-stopped. (Give the full path to `mbox` if `~/.cargo/bin` isn't in ssh's
-PATH.) Host keys are not managed: each VM has new ones, so checking is turned
-off for these hosts.
+(Give the full path to `mbox` if `~/.cargo/bin` isn't in ssh's PATH.) Then
+`ssh my-test.mbox.test` connects to the VM, starting it if it is stopped.
+Host keys are not managed: each VM has new ones, so checking is turned off
+for these hosts.
+
+The VM has a user `mbox`, with your `~/.ssh/id_ed25519.pub` (or
+`id_rsa.pub`) as its authorized key, and passwordless sudo. `mbox list`
+shows each running VM's IP address, if you'd rather connect directly as
+`mbox@<address>`.
 
 Configuration lives in `~/.config/multibox/multibox.toml`; images and VMs in
 `~/.local/share/multibox/`. Image data stays around until no image or VM
