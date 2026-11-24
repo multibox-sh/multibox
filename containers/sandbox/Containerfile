@@ -1,25 +1,14 @@
-ARG BASE_IMAGE=nvcr.io/nvidia/base/ubuntu:24.04
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora:latest
 FROM ${BASE_IMAGE}
 
 USER root
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-            ca-certificates curl git less make tzdata && \
-    rm -rf /var/lib/apt/lists/*
+RUN dnf install -y --setopt=install_weak_deps=False \
+            ca-certificates curl gh git gzip less make nodejs24 python3 tar tzdata uv && \
+    dnf clean all
 
 COPY policy.yaml /etc/openshell/policy.yaml
 
-RUN mkdir -p -m 755 /etc/apt/keyrings \
-	&& out=$(mktemp) && curl -o$out https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-	&& cat $out | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
-	&& chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
-	&& mkdir -p -m 755 /etc/apt/sources.list.d \
-	&& echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
-	&& apt update \
-	&& apt install gh -y
-
-RUN curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin sh
 RUN curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_HOME=/usr/local/lib/codex CODEX_INSTALL_DIR=/usr/local/bin sh
 RUN curl -fsSL https://tuicr.dev/install.sh | TUICR_INSTALL_YES=1 TUICR_INSTALL_DIR=/usr/local/bin sh
 

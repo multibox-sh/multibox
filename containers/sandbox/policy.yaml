@@ -99,7 +99,7 @@ network_policies:
       - { path: /app/.venv/bin/python }
       - { path: /app/.venv/bin/python3 }
       - { path: /app/.venv/bin/pip }
-      - { path: /usr/local/bin/uv }
+      - { path: /usr/bin/uv }
       # Managed Python installations from uv python install
       - { path: "/sandbox/.uv/python/**" }
 
