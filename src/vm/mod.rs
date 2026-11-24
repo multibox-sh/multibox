@@ -8,7 +8,10 @@
 pub mod cloudinit;
 mod dhcp;
 mod libvirt;
+mod ssh_proxy;
 mod vfkit;
+
+pub use ssh_proxy::ssh_proxy;
 
 use std::fmt;
 use std::fs;

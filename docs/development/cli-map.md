@@ -36,7 +36,7 @@ mbox vmimage delete <image-name>
 
 # VMs
 mbox vm create -i <image> <slug>
-mbox vm ssh-proxy <hostname>  # hostname is <slug>.mbox.test
+mbox vm ssh-proxy <hostname> [<port>]  # hostname is <slug>.mbox.test
 
 # Toolboxes
 mbox toolbox create [registry/image] <slug>

@@ -13,6 +13,9 @@ a VM still uses the data, VM delete with prune. RHEL registration was only
 tested with placeholder credentials. The libvirt backend has not been run
 yet.
 
+`mbox vm ssh-proxy` was added afterwards (see below). It has been tested
+against a running VM; starting a stopped VM on connect has not been tested.
+
 ## What mcpvm does today
 
 - `setup --version=X.Y [--playbook=P] [NAME]` checks prerequisites, then:
@@ -49,10 +52,17 @@ yet.
   `vm create` ends by printing `ssh <user>@<ip>`.
 - **No host key handling**:
   - no keyscan, and `~/.ssh/known_hosts` is never touched
-  - the eventual plan is to turn off checking for the hosts the ssh proxy
-    serves; if host keys are wanted later, they'll be keyed by hostname
-- **No `vm ssh-proxy` and no daemon yet.** VMs are still launched directly
-  by the command, and vfkit keeps its pid file.
+  - the suggested ssh config turns off host key checking for the hosts
+    the ssh proxy serves; if host keys are wanted later, they'll be keyed
+    by hostname
+- **`vm ssh-proxy`, added later**:
+  - `mbox vm ssh-proxy <name>.mbox.test [port]` is an ssh ProxyCommand
+  - it starts the VM if it is stopped
+  - it waits up to 120s for an address and for the port to accept
+    connections, then relays stdin/stdout over TCP
+  - it's done in-process, with no daemon
+- **No daemon.** VMs are still launched directly by the command, and vfkit
+  keeps its pid file.
 - **Config vs. state**:
   - `multibox.toml` holds everything that is config: `rhel.*`, and each
     image's description and OS

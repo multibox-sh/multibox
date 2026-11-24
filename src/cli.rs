@@ -49,6 +49,14 @@ pub enum VmCommand {
     Stop { slug: String },
     /// Delete a VM and its disk
     Delete { slug: String },
+    /// Connect stdin/stdout to a VM's ssh port, starting the VM if needed
+    /// (for use as an ssh ProxyCommand)
+    SshProxy {
+        /// <name>.mbox.test, or just <name>
+        hostname: String,
+        #[arg(default_value_t = 22)]
+        port: u16,
+    },
 }
 
 #[derive(Debug, Subcommand)]

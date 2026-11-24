@@ -5,15 +5,11 @@
 Have a Unix domain socket that you can connect to and make (jsonrpc?)
 requests
 
-### ssh proxy support
+### Host keys for VMs
 
-Instead of connecting to VMs by IP address, use a proxy
-
-```
-Host \*.vm.test
-User mbox
-ProxyCommand mbox vm sshproxy %h
-```
+`mbox vm ssh-proxy` hosts currently skip host key checking. If that turns
+out to matter, mbox could record each VM's host key (e.g. from cloud-init's
+output) and write a known_hosts file keyed by `<slug>.mbox.test`.
 
 ### VM's as Sandbox fixtures
 
