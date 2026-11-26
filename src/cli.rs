@@ -47,6 +47,8 @@ pub enum VmCommand {
     Start { slug: String },
     /// Stop a running VM
     Stop { slug: String },
+    /// Stop a VM and start it again (reboots inside the guest stop it)
+    Restart { slug: String },
     /// Delete a VM and its disk
     Delete { slug: String },
     /// Connect stdin/stdout to a VM's ssh port, starting the VM if needed

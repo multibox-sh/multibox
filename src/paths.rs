@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -12,6 +12,9 @@ use serde::de::DeserializeOwned;
 pub struct Dirs {
     pub config: PathBuf,
     pub data: PathBuf,
+    /// Sockets and other state that doesn't outlive the processes using
+    /// it. Kept short: unix socket paths are limited to 104 bytes on macOS.
+    pub runtime: PathBuf,
 }
 
 fn xdg_dir(var: &str, default: &str) -> Result<PathBuf> {
@@ -29,6 +32,7 @@ impl Dirs {
         Ok(Dirs {
             config: xdg_dir("XDG_CONFIG_HOME", ".config")?.join("multibox"),
             data: xdg_dir("XDG_DATA_HOME", ".local/share")?.join("multibox"),
+            runtime: runtime_dir(),
         })
     }
 
@@ -47,6 +51,47 @@ impl Dirs {
     pub fn vm(&self, slug: &str) -> PathBuf {
         self.vms().join(slug)
     }
+
+    /// Runtime directory for a VM's sockets, created if needed.
+    pub fn vm_runtime(&self, slug: &str) -> Result<PathBuf> {
+        ensure_private_dir(&self.runtime)?;
+        let dir = self.runtime.join("vms").join(slug);
+        std::fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
+        Ok(dir)
+    }
+}
+
+/// `$XDG_RUNTIME_DIR/multibox`, or `/tmp/mbox-<uid>` (macOS has no
+/// equivalent, and `$TMPDIR` there is too long for socket paths).
+fn runtime_dir() -> PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("multibox"),
+        None => PathBuf::from(format!("/tmp/mbox-{}", rustix::process::getuid().as_raw())),
+    }
+}
+
+/// Create `dir` with mode 0700 if it doesn't exist, and check that it is
+/// a directory owned by us that no one else can get into (it may be in a
+/// shared directory like /tmp).
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| format!("Can't create {}", dir.display())),
+    }
+    let meta =
+        std::fs::symlink_metadata(dir).with_context(|| format!("Can't read {}", dir.display()))?;
+    if !meta.is_dir()
+        || meta.uid() != rustix::process::getuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        bail!(
+            "{} must be a directory owned by you with mode 0700",
+            dir.display()
+        );
+    }
+    Ok(())
 }
 
 /// Write `contents` to `path` by writing a temporary file in the same
@@ -89,6 +134,7 @@ pub(crate) fn test_dirs() -> (tempfile::TempDir, Dirs) {
     let dirs = Dirs {
         config: tmp.path().join("config"),
         data: tmp.path().join("data"),
+        runtime: tmp.path().join("run"),
     };
     (tmp, dirs)
 }

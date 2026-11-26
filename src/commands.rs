@@ -113,6 +113,7 @@ pub fn vm(cmd: &VmCommand) -> Result<i32> {
         VmCommand::Create { image, slug } => vm::create(&dirs, image, slug)?,
         VmCommand::Start { slug } => vm::start(&dirs, slug)?,
         VmCommand::Stop { slug } => vm::stop(&dirs, slug)?,
+        VmCommand::Restart { slug } => vm::restart(&dirs, slug)?,
         VmCommand::Delete { slug } => vm::delete(&dirs, slug)?,
         VmCommand::SshProxy { hostname, port } => vm::ssh_proxy(&dirs, hostname, *port)?,
     }

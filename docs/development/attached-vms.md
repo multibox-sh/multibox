@@ -131,6 +131,41 @@ fit the daemon-owns-children model).
      launch arguments are being rewritten anyway.
    - Add `mbox vm restart` (stop, then start). A reboot inside the guest
      stops the VM (R7), so reboots are done from the host side.
+
+   **Done (2026-11-26)**, tested end to end with RHEL 10.2: create, ssh
+   (including starting a stopped VM), restart, graceful stop, delete.
+   - Code: `src/vm/krunkit.rs` (backend), `src/vm/gvproxy.rs` (launching
+     gvproxy, `/leases`, `/tunnel`; independent of krunkit, for reuse by
+     qemu), `src/vm/process.rs` (detached processes, pid checks).
+   - krunkit gets gvproxy's connection as fd 3 (`fd=3`), as the daemon
+     will hand it a socketpair. Pids and the REST port are in
+     `running.json` in the VM directory.
+   - gvproxy's sockets are in a runtime directory,
+     `$XDG_RUNTIME_DIR/multibox` or `/tmp/mbox-<uid>` (0700, checked),
+     because `$TMPDIR` and the data directory are too long for macOS's
+     104-byte socket paths with a 63-character VM name.
+   - The guest network is `192.168.200.0/24` for every VM.
+   - First-boot detection (R5): cloud-init's last `runcmd` is
+     `sync && echo mbox-cloud-init-done > /dev/hvc0`. At the next start,
+     mbox finds the marker in `serial.log`, sets `provisioned` in
+     `vm.json`, and leaves the ISO off from then on.
+   - `console=hvc0` is added with grubby from cloud-init. It takes effect
+     from the second boot, and RHEL's grubby replaced the image's
+     `console=tty0 console=ttyS0` rather than adding to them.
+   - Not done: cleaning up `/var/lib/cloud` in the guest (R5). obj.pkl is
+     rewritten at the end of the cloud-init stage, so removing it from
+     `runcmd` might not work.
+
+   New findings:
+   - **krunkit's REST server needs the request in one write.** A
+     `POST /vm/state` whose body arrived in a separate segment was
+     accepted but did nothing.
+   - **krunkit's `--restful-uri` is TCP only** (`tcp://localhost:<port>`).
+     A unix socket isn't supported, so any local process can stop a VM.
+   - **`virtio-serial,logFilePath=` truncates the file** at each launch.
+   - **gvproxy's `/tunnel` says `OK` before it knows the guest accepted.**
+     If nothing is listening, the stream then just closes. ssh-proxy waits
+     for the first byte (sshd's banner) and retries if the stream closes.
 2. **The daemon, owning VMs as children; remove libvirt/virsh support.**
    - `mbox vm` becomes a client of the daemon.
    - Hand krunkit its network socket with `virtio-net,...,fd=` (a

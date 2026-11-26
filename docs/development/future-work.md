@@ -25,10 +25,6 @@ scoped to that VM. The sandbox can only create its own vms (though they are
 visible to the host). When the sandbox is deleted, any VMs go with it.
 See [attached-vms.md](attached-vms.md) for the design questions.
 
-### Switch from vfkit to krunkit on MacOS
-
-`vfkit` isn't very maintained any more
-
 ### Switch from libvirt to qemu-kvm or libkrun wrapper on Linux
 
 If we already need an infrastructure to manage VM processes on MacOS, it's unclear that we get anything from using libvirt. Using qemu-kvm directly should work, or libkrun could be used (but krunkit is MacOS only.)

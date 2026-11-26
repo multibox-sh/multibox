@@ -46,8 +46,13 @@ pub fn list() -> Result<()> {
     for rec in vm::records(&dirs)? {
         let (state, address) = match rec.backend.state(&dirs, &rec) {
             Ok(VmState::Running) => {
-                let ip = rec.backend.ip(&rec).ok().flatten().unwrap_or_default();
-                (VmState::Running.to_string(), ip)
+                let address = rec
+                    .backend
+                    .address(&dirs, &rec)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                (VmState::Running.to_string(), address)
             }
             Ok(state) => (state.to_string(), String::new()),
             Err(e) => (format!("error: {e:#}"), String::new()),

@@ -21,6 +21,10 @@ pub fn meta_data(hostname: &str) -> String {
 /// The user created in every VM, with sudo and the host user's ssh key.
 pub const USER: &str = "mbox";
 
+/// Written to the guest console (`hvc0`) once the first boot's
+/// configuration is done and on disk.
+pub const DONE_MARKER: &str = "mbox-cloud-init-done";
+
 /// The user-data document. It is written as JSON (which is valid YAML),
 /// so all values are properly escaped.
 pub fn user_data(hostname: &str, ssh_key: &str, rhel: Option<&Rhel>) -> String {
@@ -38,6 +42,12 @@ pub fn user_data(hostname: &str, ssh_key: &str, rhel: Option<&Rhel>) -> String {
             "systemctl disable cloud-init.service cloud-config.service \
              cloud-final.service cloud-init-local.service",
             "touch /etc/cloud/cloud-init.disabled",
+            // Send console output (kernel and boot messages) to the
+            // virtio console, which is logged on the host.
+            "grubby --update-kernel=ALL --args=console=hvc0",
+            // Tell the host the first boot is done; until then it keeps
+            // attaching the cloud-init ISO.
+            format!("sync && echo {DONE_MARKER} > /dev/hvc0"),
         ],
     });
     if let Some(rhel) = rhel {
@@ -110,6 +120,16 @@ mod tests {
         assert_eq!(doc["rh_subscription"]["activation-key"], "key \"x\"");
         assert_eq!(doc["rh_subscription"]["org"], "123");
         assert!(!text.contains("avahi"));
+        assert!(
+            doc["runcmd"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains(DONE_MARKER)
+        );
         assert!(user_data("t", "k", None).find("rh_subscription").is_none());
     }
 

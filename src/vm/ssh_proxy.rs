@@ -7,14 +7,16 @@
 //!     ProxyCommand mbox vm ssh-proxy %h %p
 //! ```
 //!
-//! in `~/.ssh/config`, `ssh <slug>.mbox.test` reaches the VM wherever its
-//! address is; a stopped VM is started first.
+//! in `~/.ssh/config`, `ssh <slug>.mbox.test` reaches the VM however the
+//! backend provides (through gvproxy for krunkit, by IP address for
+//! libvirt); a stopped VM is started first.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
+use std::net::{Shutdown, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use super::{VmState, record};
 use crate::paths::Dirs;
@@ -24,8 +26,54 @@ pub const DOMAIN: &str = "mbox.test";
 /// How long to wait for a (possibly just started) VM to have an address
 /// and accept connections.
 const TIMEOUT: Duration = Duration::from_secs(120);
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(1);
+
+/// A connection to a port on a VM.
+pub enum Conn {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+}
+
+impl Conn {
+    fn try_clone(&self) -> io::Result<Conn> {
+        Ok(match self {
+            Conn::Tcp(s) => Conn::Tcp(s.try_clone()?),
+            Conn::Unix(s) => Conn::Unix(s.try_clone()?),
+        })
+    }
+
+    fn shutdown_write(&self) -> io::Result<()> {
+        match self {
+            Conn::Tcp(s) => s.shutdown(Shutdown::Write),
+            Conn::Unix(s) => s.shutdown(Shutdown::Write),
+        }
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Conn::Tcp(s) => s.read(buf),
+            Conn::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Conn::Tcp(s) => s.write(buf),
+            Conn::Unix(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Conn::Tcp(s) => s.flush(),
+            Conn::Unix(s) => s.flush(),
+        }
+    }
+}
 
 /// The VM name from a hostname: `<slug>.mbox.test`, or a bare `<slug>`.
 pub fn slug_from_host(host: &str) -> Result<String> {
@@ -48,37 +96,27 @@ pub fn ssh_proxy(dirs: &Dirs, host: &str, port: u16) -> Result<()> {
     }
 
     let deadline = Instant::now() + TIMEOUT;
-    let mut last_err = None;
-    let stream = loop {
-        if let Some(ip) = backend.ip(&rec)? {
-            let ip: IpAddr = ip
-                .parse()
-                .with_context(|| format!("Bad IP address '{ip}' for VM '{slug}'"))?;
-            match TcpStream::connect_timeout(&SocketAddr::new(ip, port), ATTEMPT_TIMEOUT) {
-                Ok(stream) => break stream,
-                // Expected while the VM is booting.
-                Err(e) => last_err = Some(format!("{ip}:{port}: {e}")),
+    let conn = loop {
+        match backend.connect(dirs, &rec, port)? {
+            Ok(conn) => break conn,
+            // Expected while the VM is booting.
+            Err(e) if Instant::now() >= deadline => {
+                bail!("Can't connect to VM '{slug}': {e}")
             }
-        }
-        if Instant::now() >= deadline {
-            match last_err {
-                Some(e) => bail!("Can't connect to VM '{slug}': {e}"),
-                None => bail!("VM '{slug}' has no IP address"),
-            }
+            Err(_) => {}
         }
         std::thread::sleep(RETRY);
     };
-    stream.set_nodelay(true)?;
-    relay(stream)
+    relay(conn)
 }
 
 /// Copy stdin to the connection and the connection to stdout until the
 /// remote end closes.
-fn relay(stream: TcpStream) -> Result<()> {
+fn relay(stream: Conn) -> Result<()> {
     let mut to_remote = stream.try_clone()?;
     std::thread::spawn(move || {
         let _ = copy(&mut io::stdin().lock(), &mut to_remote);
-        let _ = to_remote.shutdown(Shutdown::Write);
+        let _ = to_remote.shutdown_write();
     });
     let mut from_remote = stream;
     copy(&mut from_remote, &mut io::stdout().lock())?;

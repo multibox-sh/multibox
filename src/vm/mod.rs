@@ -2,14 +2,15 @@
 //!
 //! Each VM lives in `vms/<slug>/` under the data directory, described by
 //! `vm.json` ([`VmRecord`]) together with its disk, cloud-init ISO and any
-//! backend-specific files. The backend is vfkit on macOS and libvirt on
+//! backend-specific files. The backend is krunkit on macOS and libvirt on
 //! Linux.
 
 pub mod cloudinit;
-mod dhcp;
+mod gvproxy;
+mod krunkit;
 mod libvirt;
+mod process;
 mod ssh_proxy;
-mod vfkit;
 
 pub use ssh_proxy::ssh_proxy;
 
@@ -35,7 +36,7 @@ const IP_POLL: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
-    Vfkit,
+    Krunkit,
     Libvirt,
 }
 
@@ -50,6 +51,10 @@ pub struct VmRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
     pub created: String,
+    /// The first boot (cloud-init) has finished, so the cloud-init ISO is
+    /// no longer needed. Only tracked by the krunkit backend.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provisioned: bool,
 }
 
 impl VmRecord {
@@ -78,7 +83,7 @@ impl fmt::Display for VmState {
 impl Backend {
     pub fn host() -> Backend {
         if cfg!(target_os = "macos") {
-            Backend::Vfkit
+            Backend::Krunkit
         } else {
             Backend::Libvirt
         }
@@ -86,7 +91,7 @@ impl Backend {
 
     fn check_prerequisites(self) -> Result<()> {
         match self {
-            Backend::Vfkit => vfkit::check_prerequisites(),
+            Backend::Krunkit => krunkit::check_prerequisites(),
             Backend::Libvirt => libvirt::check_prerequisites(),
         }
     }
@@ -94,7 +99,7 @@ impl Backend {
     /// Path of the base image to create a VM from.
     fn base_image(self, dirs: &Dirs, image: &ImageFile) -> Result<PathBuf> {
         match self {
-            Backend::Vfkit => vmimage::raw_path(dirs, image),
+            Backend::Krunkit => vmimage::raw_path(dirs, image),
             Backend::Libvirt => Ok(image.path(dirs)),
         }
     }
@@ -102,37 +107,75 @@ impl Backend {
     /// Create the VM's disk from `base` and start it.
     fn create(self, dirs: &Dirs, rec: &VmRecord, base: &std::path::Path) -> Result<()> {
         match self {
-            Backend::Vfkit => vfkit::create(dirs, rec, base),
+            Backend::Krunkit => krunkit::create(dirs, rec, base),
             Backend::Libvirt => libvirt::create(dirs, rec, base),
         }
     }
 
     pub fn state(self, dirs: &Dirs, rec: &VmRecord) -> Result<VmState> {
         match self {
-            Backend::Vfkit => Ok(vfkit::state(dirs, rec)),
+            Backend::Krunkit => Ok(krunkit::state(dirs, rec)),
             Backend::Libvirt => libvirt::state(rec),
         }
     }
 
-    /// The VM's current IP address, if known (no waiting).
-    pub fn ip(self, rec: &VmRecord) -> Result<Option<String>> {
+    /// The VM's current IP address, if known (no waiting). For krunkit,
+    /// this is on the VM's own gvproxy network and isn't reachable from
+    /// the host.
+    pub fn ip(self, dirs: &Dirs, rec: &VmRecord) -> Result<Option<String>> {
         match self {
-            Backend::Vfkit => vfkit::ip(rec),
+            Backend::Krunkit => krunkit::ip(dirs, rec),
             Backend::Libvirt => libvirt::ip(rec),
         }
     }
 
+    /// Where to reach the running VM from the host, for display.
+    pub fn address(self, dirs: &Dirs, rec: &VmRecord) -> Result<Option<String>> {
+        match self {
+            Backend::Krunkit => {
+                Ok(krunkit::ip(dirs, rec)?.map(|_| format!("{}.{}", rec.slug, ssh_proxy::DOMAIN)))
+            }
+            _ => self.ip(dirs, rec),
+        }
+    }
+
+    /// A stream to `port` on the VM. Ok(Err) for errors that are expected
+    /// while the VM is booting.
+    fn connect(
+        self,
+        dirs: &Dirs,
+        rec: &VmRecord,
+        port: u16,
+    ) -> Result<std::result::Result<ssh_proxy::Conn, String>> {
+        Ok(match self {
+            Backend::Krunkit => krunkit::connect(dirs, rec, port)?.map(ssh_proxy::Conn::Unix),
+            Backend::Libvirt => libvirt::connect(rec, port)?.map(ssh_proxy::Conn::Tcp),
+        })
+    }
+
     fn start(self, dirs: &Dirs, rec: &VmRecord) -> Result<()> {
         match self {
-            Backend::Vfkit => vfkit::start(dirs, rec),
+            Backend::Krunkit => krunkit::start(dirs, rec),
             Backend::Libvirt => libvirt::start(rec),
         }
     }
 
     fn stop(self, dirs: &Dirs, rec: &VmRecord) -> Result<()> {
         match self {
-            Backend::Vfkit => vfkit::stop(dirs, rec),
+            Backend::Krunkit => krunkit::stop(dirs, rec),
             Backend::Libvirt => libvirt::stop(rec),
+        }
+    }
+
+    fn restart(self, dirs: &Dirs, rec: &VmRecord) -> Result<()> {
+        match self {
+            // A reboot inside the guest stops krunkit, so restarting is
+            // done from here.
+            Backend::Krunkit => {
+                krunkit::stop(dirs, rec)?;
+                krunkit::start(dirs, rec)
+            }
+            Backend::Libvirt => libvirt::restart(rec),
         }
     }
 
@@ -140,7 +183,7 @@ impl Backend {
     /// directory.
     fn delete(self, dirs: &Dirs, rec: &VmRecord) -> Result<()> {
         match self {
-            Backend::Vfkit => vfkit::stop(dirs, rec),
+            Backend::Krunkit => krunkit::stop(dirs, rec),
             Backend::Libvirt => libvirt::delete(rec),
         }
     }
@@ -180,9 +223,17 @@ pub fn records(dirs: &Dirs) -> Result<Vec<VmRecord>> {
     Ok(records)
 }
 
+fn read_record(dirs: &Dirs, slug: &str) -> Result<VmRecord> {
+    read_json(&dirs.vm(slug).join(RECORD))?.ok_or_else(|| anyhow!("No VM '{slug}'"))
+}
+
+fn write_record(dirs: &Dirs, rec: &VmRecord) -> Result<()> {
+    write_json(&rec.dir(dirs).join(RECORD), rec)
+}
+
+/// The record of a VM that can be used on this machine.
 fn record(dirs: &Dirs, slug: &str) -> Result<VmRecord> {
-    let rec: VmRecord =
-        read_json(&dirs.vm(slug).join(RECORD))?.ok_or_else(|| anyhow!("No VM '{slug}'"))?;
+    let rec = read_record(dirs, slug)?;
     if rec.backend != Backend::host() {
         bail!(
             "VM '{slug}' uses {:?}, which isn't supported on this machine",
@@ -250,13 +301,14 @@ pub fn create(dirs: &Dirs, image_name: &str, slug: &str) -> Result<()> {
         image,
         backend,
         mac: match backend {
-            Backend::Vfkit => Some(random_mac()?),
-            Backend::Libvirt => None,
+            Backend::Krunkit => Some(random_mac()?),
+            _ => None,
         },
         created: now(),
+        provisioned: false,
     };
     fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
-    write_json(&dir.join(RECORD), &rec)?;
+    write_record(dirs, &rec)?;
 
     let result = cloudinit::make_iso(
         &dir.join(ISO),
@@ -271,8 +323,9 @@ pub fn create(dirs: &Dirs, image_name: &str, slug: &str) -> Result<()> {
     eprintln!("Waiting for an IP address...");
     let deadline = Instant::now() + IP_TIMEOUT;
     loop {
-        if let Some(ip) = backend.ip(&rec)? {
-            eprintln!("VM '{slug}' is booting at {ip}; cloud-init may take a minute to finish.");
+        if let Some(ip) = backend.ip(dirs, &rec)? {
+            let _ = ip;
+            eprintln!("VM '{slug}' is booting; cloud-init may take a minute to finish.");
             println!("ssh {slug}.{}", ssh_proxy::DOMAIN);
             return Ok(());
         }
@@ -295,6 +348,11 @@ pub fn start(dirs: &Dirs, slug: &str) -> Result<()> {
 pub fn stop(dirs: &Dirs, slug: &str) -> Result<()> {
     let rec = record(dirs, slug)?;
     rec.backend.stop(dirs, &rec)
+}
+
+pub fn restart(dirs: &Dirs, slug: &str) -> Result<()> {
+    let rec = record(dirs, slug)?;
+    rec.backend.restart(dirs, &rec)
 }
 
 pub fn delete(dirs: &Dirs, slug: &str) -> Result<()> {
@@ -325,8 +383,9 @@ pub(crate) mod tests {
             backend: Backend::host(),
             mac: None,
             created: now(),
+            provisioned: false,
         };
-        write_json(&dirs.vm(slug).join(RECORD), &rec).unwrap();
+        super::write_record(dirs, &rec).unwrap();
     }
 
     #[test]

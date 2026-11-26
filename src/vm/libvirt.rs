@@ -2,7 +2,9 @@
 //! virt-install.
 
 use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
@@ -135,6 +137,33 @@ pub fn ip(rec: &VmRecord) -> Result<Option<String>> {
             .ok()
             .and_then(|out| parse_domifaddr(&out)),
     )
+}
+
+/// A connection to `port` at the VM's address. Ok(Err) for errors that are
+/// expected while the VM is booting.
+pub fn connect(rec: &VmRecord, port: u16) -> Result<std::result::Result<TcpStream, String>> {
+    let Some(ip) = ip(rec)? else {
+        return Ok(Err("no IP address yet".into()));
+    };
+    let addr: IpAddr = ip
+        .parse()
+        .with_context(|| format!("Bad IP address '{ip}' for VM '{}'", rec.slug))?;
+    match TcpStream::connect_timeout(&SocketAddr::new(addr, port), Duration::from_secs(5)) {
+        Ok(stream) => {
+            stream.set_nodelay(true)?;
+            Ok(Ok(stream))
+        }
+        Err(e) => Ok(Err(format!("{ip}:{port}: {e}"))),
+    }
+}
+
+pub fn restart(rec: &VmRecord) -> Result<()> {
+    if state(rec)? != VmState::Running {
+        return start(rec);
+    }
+    run(&virsh(&["reboot", &domain(rec)])?)?;
+    eprintln!("Reboot of VM '{}' requested", rec.slug);
+    Ok(())
 }
 
 pub fn start(rec: &VmRecord) -> Result<()> {

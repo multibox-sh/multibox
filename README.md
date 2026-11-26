@@ -41,7 +41,10 @@ MultiBox is opinionated
 
 1. [podman](https://podman.io/) is used as for running Containers, both on Linux and on MacOS
 1. [OpenShell](https://github.com/NVIDIA/OpenShell) is used with the podman backend to run sandboxes.
-1. VMs use [vfkit](https://github.com/crc-org/vfkit) on MacOS (`brew install vfkit qemu`; macOS 13 or newer),
+1. VMs use [krunkit](https://github.com/containers/krunkit) and
+   [gvproxy](https://github.com/containers/gvisor-tap-vsock) on MacOS, as installed with podman by the
+   [podman installer](https://podman.io/) in `/opt/podman/bin` (Apple silicon, macOS 14 or newer;
+   also `brew install qemu` for `qemu-img`),
    and libvirt/KVM on Linux (`virsh`, `virt-install`, `qemu-img`, `xorriso`, with access to `qemu:///system`).
 
 ## Installation
@@ -70,7 +73,7 @@ mbox select --kitty
 # Create a RHEL VM (see "Virtual machines" below)
 mbox vm create -i rhel-10.2 my-test
 
-# List sandboxes and VMs (with VM IP addresses)
+# List sandboxes and VMs
 mbox list
 ```
 
@@ -150,6 +153,7 @@ mbox vmimage list
 mbox vm create -i rhel-10.2 my-test   # then: ssh my-test.mbox.test
 mbox vm stop my-test
 mbox vm start my-test
+mbox vm restart my-test   # rebooting inside the VM stops it on MacOS
 mbox vm delete my-test
 ```
 
@@ -170,11 +174,15 @@ Host keys are not managed: each VM has new ones, so checking is turned off
 for these hosts.
 
 The VM has a user `mbox`, with your `~/.ssh/id_ed25519.pub` (or
-`id_rsa.pub`) as its authorized key, and passwordless sudo. `mbox list`
-shows each running VM's IP address, if you'd rather connect directly as
-`mbox@<address>`.
+`id_rsa.pub`) as its authorized key, and passwordless sudo. On MacOS each
+VM has its own private network (through its own gvproxy), so its address
+isn't reachable from the host: connect through `mbox vm ssh-proxy`. On
+Linux, `mbox list` shows each running VM's IP address, if you'd rather
+connect directly as `mbox@<address>`.
 
 Configuration lives in `~/.config/multibox/multibox.toml`; images and VMs in
 `~/.local/share/multibox/`. Image data stays around until no image or VM
-uses it. On MacOS, vfkit's output and the VM's serial console are logged to
-`vfkit.log` and `serial.log` in `~/.local/share/multibox/vms/<name>/`.
+uses it. On MacOS, the output of krunkit and gvproxy and the VM's console
+are logged to `krunkit.log`, `gvproxy.log` and `serial.log` in
+`~/.local/share/multibox/vms/<name>/` (`serial.log` is started afresh on
+each boot).
