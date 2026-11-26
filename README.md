@@ -44,8 +44,8 @@ MultiBox is opinionated
 1. VMs use [krunkit](https://github.com/containers/krunkit) and
    [gvproxy](https://github.com/containers/gvisor-tap-vsock) on MacOS, as installed with podman by the
    [podman installer](https://podman.io/) in `/opt/podman/bin` (Apple silicon, macOS 14 or newer;
-   also `brew install qemu` for `qemu-img`),
-   and libvirt/KVM on Linux (`virsh`, `virt-install`, `qemu-img`, `xorriso`, with access to `qemu:///system`).
+   also `brew install qemu` for `qemu-img`). VMs aren't supported on Linux at the moment
+   (libvirt support was removed; qemu-kvm support is planned).
 
 ## Installation
 
@@ -136,7 +136,7 @@ openshell provider update --name enmaas --from-existing
 
 VMs are created from RHEL KVM guest images, which you download from
 https://access.redhat.com/downloads/content/rhel (the aarch64 image on Apple
-Silicon Macs, x86_64 on Linux). VMs register with Red Hat using an
+Silicon Macs). VMs register with Red Hat using an
 [activation key](https://console.redhat.com/insights/connector/activation-keys):
 
 ```sh
@@ -153,9 +153,17 @@ mbox vmimage list
 mbox vm create -i rhel-10.2 my-test   # then: ssh my-test.mbox.test
 mbox vm stop my-test
 mbox vm start my-test
-mbox vm restart my-test   # rebooting inside the VM stops it on MacOS
+mbox vm restart my-test   # rebooting inside the VM stops it
 mbox vm delete my-test
 ```
+
+VMs are run by the mbox daemon, which `mbox vm` commands start in the
+background when it isn't running (logging to
+`~/.local/share/multibox/daemon.log`). When the daemon exits, it shuts down
+all VMs. `mbox daemon status` shows whether it is running, `mbox daemon
+stop` stops it (and the VMs), and `mbox daemon run` runs it in the
+foreground. After installing a new mbox, restart the daemon with `mbox
+daemon stop`; commands warn when the daemon is from a different build.
 
 To connect to VMs by name, add this to `~/.ssh/config`:
 
@@ -174,15 +182,13 @@ Host keys are not managed: each VM has new ones, so checking is turned off
 for these hosts.
 
 The VM has a user `mbox`, with your `~/.ssh/id_ed25519.pub` (or
-`id_rsa.pub`) as its authorized key, and passwordless sudo. On MacOS each
-VM has its own private network (through its own gvproxy), so its address
-isn't reachable from the host: connect through `mbox vm ssh-proxy`. On
-Linux, `mbox list` shows each running VM's IP address, if you'd rather
-connect directly as `mbox@<address>`.
+`id_rsa.pub`) as its authorized key, and passwordless sudo. Each VM has
+its own private network (through its own gvproxy), so its address isn't
+reachable from the host: connect through `mbox vm ssh-proxy`.
 
 Configuration lives in `~/.config/multibox/multibox.toml`; images and VMs in
 `~/.local/share/multibox/`. Image data stays around until no image or VM
-uses it. On MacOS, the output of krunkit and gvproxy and the VM's console
+uses it. The output of krunkit and gvproxy and the VM's console
 are logged to `krunkit.log`, `gvproxy.log` and `serial.log` in
 `~/.local/share/multibox/vms/<name>/` (`serial.log` is started afresh on
 each boot).

@@ -181,6 +181,49 @@ fit the daemon-owns-children model).
    - Linux stops working here until step 5. Keep it compiling (`cargo
      check`/clippy for a Linux target) and keep macOS-specific code behind
      the backend/platform layer.
+
+   **Done (2026-11-26)**, tested end to end: create, ssh, restart, delete;
+   killing gvproxy (restarted, ssh works again within seconds); SIGTERM
+   and `mbox daemon stop` (VMs shut down first); SIGKILL of the daemon
+   (the next daemon stops the orphaned krunkit); two clients autostarting
+   at once.
+   - Code: `src/daemon/` (server, client with autostart, protocol),
+     `src/vm/manager.rs` (the VM table, per-VM operation locks, a reaper
+     thread per VM), `src/vm/netrelay.rs` (the frame relay).
+   - Host clients use a unix socket, `daemon.sock` in the 0700 runtime
+     directory, with no token. The TCP listener and per-sandbox tokens
+     come with step 4.
+   - Protocol: one JSON request line per connection; the daemon answers
+     with progress `message` lines, then `ok` or `error`. `connect` (used
+     by `mbox vm ssh-proxy`) becomes a raw stream after `ok`. A protocol
+     version mismatch is refused. A different build (version plus the
+     executable's mtime and size) only gets a warning.
+   - std threads throughout, plus `signal-hook`; no async runtime.
+   - Network: krunkit gets one end of a socketpair as fd 3. The daemon
+     relays whole frames between it and a host gvproxy, and restarts
+     gvproxy if it dies, dropping frames meanwhile. Throughput through
+     the relay is ~220 MB/s, against ~300 MB/s direct (R7).
+   - The daemon is autostarted by `mbox vm` commands (`mbox daemon run`
+     in the background, logging to `daemon.log` in the data directory).
+     `mbox list` doesn't start it: without a daemon every VM is stopped.
+   - The daemon takes an flock on `daemon.lock` in the runtime directory,
+     so only one runs.
+   - libvirt is removed, and VM commands fail on Linux. The krunkit code
+     is plain unix and still compiles there.
+
+   New findings:
+   - **A restarted gvproxy has no DHCP leases**, so looking the guest up
+     in `/leases` failed until the guest renewed. So gvproxy now gets a
+     config file (`-config`) with a static lease for the VM's MAC: the
+     guest is always `192.168.200.2`. With a config file, gvproxy adds no
+     default lease or ssh port forward of its own.
+   - **On macOS, `setsockopt` fails with EINVAL once the peer has
+     closed.** That's what happens when gvproxy's `/tunnel` says `OK` but
+     the guest isn't listening yet, so the ssh-proxy retry loop treats it
+     as "not yet".
+   - **A guest in early boot ignores REST Stop** (logind isn't running
+     yet), so stopping a VM seconds after it started waits the full 30 s
+     and then kills it.
 3. **qemu on macOS with gvproxy, as a documented experimental config
    option.** `qemu-system-aarch64 -accel hvf` with `-netdev stream` to
    gvproxy is the Linux path minus KVM, so it keeps us close to working

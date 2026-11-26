@@ -68,14 +68,6 @@ pub fn wait_exit(pid: Pid, timeout: Duration) -> bool {
     true
 }
 
-/// Send `signal`, then SIGKILL if the process hasn't exited after `timeout`.
-pub fn terminate(pid: Pid, signal: Signal, timeout: Duration) {
-    let _ = kill_process(pid, signal);
-    if !wait_exit(pid, timeout) {
-        kill(pid);
-    }
-}
-
 pub fn kill(pid: Pid) {
     let _ = kill_process(pid, Signal::KILL);
     wait_exit(pid, Duration::from_secs(5));

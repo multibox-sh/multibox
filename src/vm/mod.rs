@@ -2,42 +2,42 @@
 //!
 //! Each VM lives in `vms/<slug>/` under the data directory, described by
 //! `vm.json` ([`VmRecord`]) together with its disk, cloud-init ISO and any
-//! backend-specific files. The backend is krunkit on macOS and libvirt on
-//! Linux.
+//! backend-specific files.
+//!
+//! VMs are run by the daemon ([`manager`]), which is the parent of every
+//! VM process; the `mbox vm` commands here are its clients. The backend is
+//! krunkit, so VMs currently only work on macOS.
 
 pub mod cloudinit;
 mod gvproxy;
 mod krunkit;
-mod libvirt;
-mod process;
+pub mod manager;
+mod netrelay;
+pub(crate) mod process;
 mod ssh_proxy;
 
 pub use ssh_proxy::ssh_proxy;
 
-use std::fmt;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
-use crate::paths::{Dirs, now, read_json, write_json};
+use crate::daemon::client;
+use crate::daemon::protocol::{Created, Request};
+use crate::paths::{Dirs, read_json, write_json};
 use crate::project::is_valid_slug;
-use crate::vmimage::{self, ImageFile};
+use crate::vmimage::ImageFile;
 
 const RECORD: &str = "vm.json";
 const ISO: &str = "cloudinit.iso";
 const MAX_SLUG_LEN: usize = 63;
-const IP_TIMEOUT: Duration = Duration::from_secs(60);
-const IP_POLL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     Krunkit,
-    Libvirt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +52,7 @@ pub struct VmRecord {
     pub mac: Option<String>,
     pub created: String,
     /// The first boot (cloud-init) has finished, so the cloud-init ISO is
-    /// no longer needed. Only tracked by the krunkit backend.
+    /// no longer needed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provisioned: bool,
 }
@@ -60,132 +60,6 @@ pub struct VmRecord {
 impl VmRecord {
     pub fn dir(&self, dirs: &Dirs) -> PathBuf {
         dirs.vm(&self.slug)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VmState {
-    Running,
-    Stopped,
-    Other(String),
-}
-
-impl fmt::Display for VmState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            VmState::Running => f.write_str("running"),
-            VmState::Stopped => f.write_str("stopped"),
-            VmState::Other(s) => f.write_str(s),
-        }
-    }
-}
-
-impl Backend {
-    pub fn host() -> Backend {
-        if cfg!(target_os = "macos") {
-            Backend::Krunkit
-        } else {
-            Backend::Libvirt
-        }
-    }
-
-    fn check_prerequisites(self) -> Result<()> {
-        match self {
-            Backend::Krunkit => krunkit::check_prerequisites(),
-            Backend::Libvirt => libvirt::check_prerequisites(),
-        }
-    }
-
-    /// Path of the base image to create a VM from.
-    fn base_image(self, dirs: &Dirs, image: &ImageFile) -> Result<PathBuf> {
-        match self {
-            Backend::Krunkit => vmimage::raw_path(dirs, image),
-            Backend::Libvirt => Ok(image.path(dirs)),
-        }
-    }
-
-    /// Create the VM's disk from `base` and start it.
-    fn create(self, dirs: &Dirs, rec: &VmRecord, base: &std::path::Path) -> Result<()> {
-        match self {
-            Backend::Krunkit => krunkit::create(dirs, rec, base),
-            Backend::Libvirt => libvirt::create(dirs, rec, base),
-        }
-    }
-
-    pub fn state(self, dirs: &Dirs, rec: &VmRecord) -> Result<VmState> {
-        match self {
-            Backend::Krunkit => Ok(krunkit::state(dirs, rec)),
-            Backend::Libvirt => libvirt::state(rec),
-        }
-    }
-
-    /// The VM's current IP address, if known (no waiting). For krunkit,
-    /// this is on the VM's own gvproxy network and isn't reachable from
-    /// the host.
-    pub fn ip(self, dirs: &Dirs, rec: &VmRecord) -> Result<Option<String>> {
-        match self {
-            Backend::Krunkit => krunkit::ip(dirs, rec),
-            Backend::Libvirt => libvirt::ip(rec),
-        }
-    }
-
-    /// Where to reach the running VM from the host, for display.
-    pub fn address(self, dirs: &Dirs, rec: &VmRecord) -> Result<Option<String>> {
-        match self {
-            Backend::Krunkit => {
-                Ok(krunkit::ip(dirs, rec)?.map(|_| format!("{}.{}", rec.slug, ssh_proxy::DOMAIN)))
-            }
-            _ => self.ip(dirs, rec),
-        }
-    }
-
-    /// A stream to `port` on the VM. Ok(Err) for errors that are expected
-    /// while the VM is booting.
-    fn connect(
-        self,
-        dirs: &Dirs,
-        rec: &VmRecord,
-        port: u16,
-    ) -> Result<std::result::Result<ssh_proxy::Conn, String>> {
-        Ok(match self {
-            Backend::Krunkit => krunkit::connect(dirs, rec, port)?.map(ssh_proxy::Conn::Unix),
-            Backend::Libvirt => libvirt::connect(rec, port)?.map(ssh_proxy::Conn::Tcp),
-        })
-    }
-
-    fn start(self, dirs: &Dirs, rec: &VmRecord) -> Result<()> {
-        match self {
-            Backend::Krunkit => krunkit::start(dirs, rec),
-            Backend::Libvirt => libvirt::start(rec),
-        }
-    }
-
-    fn stop(self, dirs: &Dirs, rec: &VmRecord) -> Result<()> {
-        match self {
-            Backend::Krunkit => krunkit::stop(dirs, rec),
-            Backend::Libvirt => libvirt::stop(rec),
-        }
-    }
-
-    fn restart(self, dirs: &Dirs, rec: &VmRecord) -> Result<()> {
-        match self {
-            // A reboot inside the guest stops krunkit, so restarting is
-            // done from here.
-            Backend::Krunkit => {
-                krunkit::stop(dirs, rec)?;
-                krunkit::start(dirs, rec)
-            }
-            Backend::Libvirt => libvirt::restart(rec),
-        }
-    }
-
-    /// Stop the VM and remove anything the backend keeps outside the VM
-    /// directory.
-    fn delete(self, dirs: &Dirs, rec: &VmRecord) -> Result<()> {
-        match self {
-            Backend::Krunkit => krunkit::stop(dirs, rec),
-            Backend::Libvirt => libvirt::delete(rec),
-        }
     }
 }
 
@@ -223,24 +97,12 @@ pub fn records(dirs: &Dirs) -> Result<Vec<VmRecord>> {
     Ok(records)
 }
 
-fn read_record(dirs: &Dirs, slug: &str) -> Result<VmRecord> {
+fn record(dirs: &Dirs, slug: &str) -> Result<VmRecord> {
     read_json(&dirs.vm(slug).join(RECORD))?.ok_or_else(|| anyhow!("No VM '{slug}'"))
 }
 
 fn write_record(dirs: &Dirs, rec: &VmRecord) -> Result<()> {
     write_json(&rec.dir(dirs).join(RECORD), rec)
-}
-
-/// The record of a VM that can be used on this machine.
-fn record(dirs: &Dirs, slug: &str) -> Result<VmRecord> {
-    let rec = read_record(dirs, slug)?;
-    if rec.backend != Backend::host() {
-        bail!(
-            "VM '{slug}' uses {:?}, which isn't supported on this machine",
-            rec.backend
-        );
-    }
-    Ok(rec)
 }
 
 fn ssh_public_key() -> Result<String> {
@@ -266,121 +128,48 @@ fn random_mac() -> Result<String> {
     ))
 }
 
-pub fn create(dirs: &Dirs, image_name: &str, slug: &str) -> Result<()> {
+pub fn create(dirs: &Dirs, image: &str, slug: &str) -> Result<()> {
     validate_slug(slug)?;
-    let dir = dirs.vm(slug);
-    if dir.exists() {
-        bail!("VM '{slug}' already exists");
-    }
-    let config = Config::load(dirs)?;
-    let image_config = config
-        .vmimage(image_name)
-        .with_context(|| format!("No image '{image_name}' (see 'mbox vmimage list')"))?;
-    if image_config.os != "rhel" {
-        bail!(
-            "Image '{image_name}' has unsupported OS '{}'",
-            image_config.os
-        );
-    }
-    let image = vmimage::current_file(dirs, image_name)?.with_context(|| {
-        format!("Image '{image_name}' has no file; add one with 'mbox vmimage update'")
-    })?;
-    let rhel = cloudinit::Rhel {
-        org_id: config.require("rhel.org_id")?,
-        activation_key: config.require("rhel.activation_key")?,
-    };
     let ssh_key = ssh_public_key()?;
-
-    let backend = Backend::host();
-    backend.check_prerequisites()?;
-    let base = backend.base_image(dirs, &image)?;
-
-    let rec = VmRecord {
-        slug: slug.into(),
-        image_name: image_name.into(),
-        image,
-        backend,
-        mac: match backend {
-            Backend::Krunkit => Some(random_mac()?),
-            _ => None,
+    let created: Created = client::request(
+        dirs,
+        Request::Create {
+            image: image.into(),
+            slug: slug.into(),
+            ssh_key,
         },
-        created: now(),
-        provisioned: false,
-    };
-    fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
-    write_record(dirs, &rec)?;
-
-    let result = cloudinit::make_iso(
-        &dir.join(ISO),
-        &cloudinit::meta_data(slug),
-        &cloudinit::user_data(slug, &ssh_key, Some(&rhel)),
-    )
-    .and_then(|()| backend.create(dirs, &rec, &base));
-    if let Err(e) = result {
-        bail!("{e:#}\nClean up with: mbox vm delete {slug}");
-    }
-
-    eprintln!("Waiting for an IP address...");
-    let deadline = Instant::now() + IP_TIMEOUT;
-    loop {
-        if let Some(ip) = backend.ip(dirs, &rec)? {
-            let _ = ip;
-            eprintln!("VM '{slug}' is booting; cloud-init may take a minute to finish.");
-            println!("ssh {slug}.{}", ssh_proxy::DOMAIN);
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            eprintln!(
-                "VM '{slug}' didn't get an IP address within {}s; check 'mbox list' later",
-                IP_TIMEOUT.as_secs()
-            );
-            return Ok(());
-        }
-        std::thread::sleep(IP_POLL);
-    }
+    )?;
+    println!("ssh {}", created.hostname);
+    Ok(())
 }
 
 pub fn start(dirs: &Dirs, slug: &str) -> Result<()> {
-    let rec = record(dirs, slug)?;
-    rec.backend.start(dirs, &rec)
+    client::request(dirs, Request::Start { slug: slug.into() })
 }
 
 pub fn stop(dirs: &Dirs, slug: &str) -> Result<()> {
-    let rec = record(dirs, slug)?;
-    rec.backend.stop(dirs, &rec)
+    client::request(dirs, Request::Stop { slug: slug.into() })
 }
 
 pub fn restart(dirs: &Dirs, slug: &str) -> Result<()> {
-    let rec = record(dirs, slug)?;
-    rec.backend.restart(dirs, &rec)
+    client::request(dirs, Request::Restart { slug: slug.into() })
 }
 
 pub fn delete(dirs: &Dirs, slug: &str) -> Result<()> {
-    let dir = dirs.vm(slug);
-    if !dir.exists() {
-        bail!("No VM '{slug}'");
-    }
-    // A directory without a record is left over from a create that failed
-    // before anything was started.
-    if dir.join(RECORD).exists() {
-        let rec = record(dirs, slug)?;
-        rec.backend.delete(dirs, &rec)?;
-    }
-    fs::remove_dir_all(&dir).with_context(|| format!("Can't remove {}", dir.display()))?;
-    eprintln!("Deleted VM '{slug}'");
-    vmimage::prune(dirs, &Config::load(dirs)?)
+    client::request(dirs, Request::Delete { slug: slug.into() })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::paths::now;
 
     pub fn write_record(dirs: &Dirs, slug: &str, image_name: &str, image: &ImageFile) {
         let rec = VmRecord {
             slug: slug.into(),
             image_name: image_name.into(),
             image: image.clone(),
-            backend: Backend::host(),
+            backend: Backend::Krunkit,
             mac: None,
             created: now(),
             provisioned: false,
@@ -424,7 +213,5 @@ pub(crate) mod tests {
         );
         assert_eq!(record(&dirs, "a").unwrap(), recs[0]);
         assert!(record(&dirs, "leftover").is_err());
-        delete(&dirs, "leftover").unwrap();
-        assert!(!dirs.vm("leftover").exists());
     }
 }

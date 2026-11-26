@@ -6,8 +6,9 @@ use std::io::IsTerminal;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::argv;
-use crate::cli::{ConfigCommand, CreateArgs, SelectArgs, VmCommand, VmimageCommand};
+use crate::cli::{ConfigCommand, CreateArgs, DaemonCommand, SelectArgs, VmCommand, VmimageCommand};
 use crate::config::Config;
+use crate::daemon::{self, client, protocol};
 use crate::exec::find_exe;
 use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
 use crate::openshell::{self, list_sandboxes};
@@ -116,6 +117,37 @@ pub fn vm(cmd: &VmCommand) -> Result<i32> {
         VmCommand::Restart { slug } => vm::restart(&dirs, slug)?,
         VmCommand::Delete { slug } => vm::delete(&dirs, slug)?,
         VmCommand::SshProxy { hostname, port } => vm::ssh_proxy(&dirs, hostname, *port)?,
+    }
+    Ok(0)
+}
+
+pub fn daemon(cmd: &DaemonCommand) -> Result<i32> {
+    let dirs = Dirs::from_env()?;
+    match cmd {
+        DaemonCommand::Run => daemon::run(dirs)?,
+        DaemonCommand::Stop => {
+            if client::try_request::<()>(&dirs, protocol::Request::Shutdown)?.is_none() {
+                eprintln!("The mbox daemon is not running");
+            }
+        }
+        DaemonCommand::Status => {
+            match client::try_request::<protocol::Status>(&dirs, protocol::Request::Status)? {
+                Some(status) => {
+                    println!("Running (pid {}, build {})", status.pid, status.build);
+                    if status.build != protocol::build_id() {
+                        println!("This mbox is build {}", protocol::build_id());
+                    }
+                    if !status.running_vms.is_empty() {
+                        println!("VMs: {}", status.running_vms.join(", "));
+                    }
+                    println!("Log: {}", client::log_file(&dirs).display());
+                }
+                None => {
+                    println!("Not running");
+                    return Ok(1);
+                }
+            }
+        }
     }
     Ok(0)
 }

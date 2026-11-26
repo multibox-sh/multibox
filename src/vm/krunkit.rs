@@ -1,8 +1,12 @@
-//! macOS backend: krunkit (libkrun on Hypervisor.framework), with a
-//! gvproxy per VM for networking.
+//! macOS backend: krunkit (libkrun on Hypervisor.framework).
 //!
-//! krunkit and gvproxy run detached in the background; their pids and
-//! krunkit's REST port are kept in `running.json` in the VM directory.
+//! The daemon runs krunkit as its child. krunkit's network is one end of a
+//! socketpair whose other end the daemon relays to gvproxy (see
+//! [`super::netrelay`]). The pid and REST port are also written to
+//! `running.json` in the VM directory, so that a daemon started after a
+//! crash can find and stop krunkits left behind (krunkit doesn't exit when
+//! its network peer goes away).
+//!
 //! The krunkit and gvproxy that come with the podman installer (in
 //! `/opt/podman/bin`) are used.
 
@@ -14,14 +18,17 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use rustix::process::Signal;
 use serde::{Deserialize, Serialize};
 
-use super::{ISO, VmRecord, VmState, cloudinit, gvproxy, process};
+use super::netrelay::{self, Gvproxy};
+use super::{ISO, VmRecord, cloudinit, gvproxy, process};
 use crate::argv;
+use crate::daemon::log;
 use crate::exec::{command, find_exe, run};
 use crate::paths::{Dirs, read_json, write_json};
 
@@ -34,13 +41,12 @@ const PODMAN_BIN: &str = "/opt/podman/bin";
 /// The fd krunkit gets its network connection on.
 const NET_FD: i32 = 3;
 /// How long to wait for an orderly guest shutdown.
-const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The processes behind a running VM.
+/// Written while krunkit runs, for finding it after a daemon crash.
 #[derive(Debug, Serialize, Deserialize)]
 struct Running {
     krunkit_pid: u32,
-    gvproxy_pid: u32,
     rest_port: u16,
 }
 
@@ -56,12 +62,12 @@ fn podman_exe(name: &str) -> Result<PathBuf> {
 }
 
 pub fn check_prerequisites() -> Result<()> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        bail!("VMs are currently only supported on macOS with Apple silicon");
+    }
     podman_exe("krunkit")?;
     podman_exe("gvproxy")?;
     find_exe("hdiutil")?;
-    if !cfg!(target_arch = "aarch64") {
-        bail!("krunkit requires Apple silicon");
-    }
     let version = run(&argv!["sw_vers", "-productVersion"])?;
     let major: u32 = version
         .trim()
@@ -78,15 +84,15 @@ pub fn check_prerequisites() -> Result<()> {
     Ok(())
 }
 
-pub fn create(dirs: &Dirs, rec: &VmRecord, base: &Path) -> Result<()> {
+/// Create the VM's disk from the raw image `base`.
+pub fn create_disk(dirs: &Dirs, rec: &VmRecord, base: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let disk = rec.dir(dirs).join(DISK);
-    eprintln!("Creating disk...");
     // std::fs::copy makes an APFS clone when possible. Disks are raw:
     // libkrun's qcow2 support doesn't survive krunkit being killed.
     fs::copy(base, &disk).with_context(|| format!("Can't copy {}", base.display()))?;
     fs::set_permissions(&disk, fs::Permissions::from_mode(0o644))?;
-    launch(dirs, rec)
+    Ok(())
 }
 
 /// Whether the guest has finished its first boot: cloud-init writes a
@@ -115,9 +121,16 @@ fn free_port() -> Result<u16> {
         .port())
 }
 
-fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<()> {
+/// A started VM: the krunkit child and the thread relaying its network,
+/// which finishes after krunkit exits.
+pub struct Launched {
+    pub child: Child,
+    pub relay: JoinHandle<()>,
+    pub rest_port: u16,
+}
+
+pub fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<Launched> {
     let dir = rec.dir(dirs);
-    let runtime = dirs.vm_runtime(&rec.slug)?;
     let mac = rec.mac.as_deref().context("VM record has no MAC address")?;
     let path = |name: &str| dir.join(name).display().to_string();
 
@@ -125,8 +138,14 @@ fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<()> {
     // attached until the first boot is done.
     let attach_iso = !provisioned(dirs, rec)?;
 
-    let (mut gvproxy, net) =
-        gvproxy::launch(&podman_exe("gvproxy")?, &runtime, &dir.join(GVPROXY_LOG))?;
+    let gvproxy = Gvproxy {
+        exe: podman_exe("gvproxy")?,
+        runtime: dirs.vm_runtime(&rec.slug)?,
+        log: dir.join(GVPROXY_LOG),
+        mac: mac.to_string(),
+    };
+    let (mut gvproxy_child, net) = gvproxy.launch()?;
+    let (vm_net, krunkit_net) = UnixStream::pair()?;
 
     let rest_port = free_port()?;
     let mut args = argv![
@@ -156,36 +175,39 @@ fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<()> {
         format!("virtio-serial,logFilePath={}", path(SERIAL_LOG)),
     ]);
     let mut cmd = command(&args);
-    pass_fd(&mut cmd, &net);
+    pass_fd(&mut cmd, &krunkit_net);
     let log_path = dir.join(KRUNKIT_LOG);
-    let mut krunkit = match process::spawn(cmd, &log_path) {
+    let mut child = match process::spawn(cmd, &log_path) {
         Ok(child) => child,
         Err(e) => {
-            let _ = gvproxy.kill();
+            let _ = gvproxy_child.kill();
+            let _ = gvproxy_child.wait();
             return Err(e);
         }
     };
-    // krunkit has its own copy now; gvproxy exits when krunkit's closes.
-    drop(net);
+    // Only krunkit may hold its end, so that the relay sees it close.
+    drop(krunkit_net);
 
     write_json(
         &dir.join(RUNNING),
         &Running {
-            krunkit_pid: krunkit.id(),
-            gvproxy_pid: gvproxy.id(),
+            krunkit_pid: child.id(),
             rest_port,
         },
     )?;
+    let relay = netrelay::start(rec.slug.clone(), vm_net, gvproxy, gvproxy_child, net)?;
 
     std::thread::sleep(Duration::from_secs(1));
-    if let Some(status) = krunkit.try_wait()? {
-        let _ = gvproxy.kill();
-        let _ = gvproxy.wait();
-        let _ = fs::remove_file(dir.join(RUNNING));
+    if let Some(status) = child.try_wait()? {
+        let _ = relay.join();
+        clear_running(dirs, rec);
         bail!("krunkit exited ({status}); see {}", log_path.display());
     }
-    eprintln!("Started VM '{}' (krunkit pid {})", rec.slug, krunkit.id());
-    Ok(())
+    Ok(Launched {
+        child,
+        relay,
+        rest_port,
+    })
 }
 
 /// Make `stream` the child's fd [`NET_FD`].
@@ -210,36 +232,35 @@ fn pass_fd(cmd: &mut std::process::Command, stream: &UnixStream) {
     }
 }
 
-fn running(dirs: &Dirs, rec: &VmRecord) -> Option<Running> {
-    read_json(&rec.dir(dirs).join(RUNNING)).ok().flatten()
+/// Forget the running krunkit (after it exited).
+pub fn clear_running(dirs: &Dirs, rec: &VmRecord) {
+    let _ = fs::remove_file(rec.dir(dirs).join(RUNNING));
 }
 
-/// The running VM's processes, if krunkit is running.
-fn live(dirs: &Dirs, rec: &VmRecord) -> Option<Running> {
-    running(dirs, rec).filter(|r| process::check(r.krunkit_pid, "krunkit").is_some())
-}
-
-pub fn state(dirs: &Dirs, rec: &VmRecord) -> VmState {
-    match live(dirs, rec) {
-        Some(_) => VmState::Running,
-        None => VmState::Stopped,
+/// Stop a krunkit left running by an earlier daemon. Its network is dead,
+/// but REST Stop still works.
+pub fn stop_orphan(dirs: &Dirs, rec: &VmRecord) {
+    let path = rec.dir(dirs).join(RUNNING);
+    let Ok(Some(r)) = read_json::<Running>(&path) else {
+        return;
+    };
+    if let Some(pid) = process::check(r.krunkit_pid, "krunkit") {
+        log!(
+            "{}: stopping krunkit left from an earlier daemon (pid {})",
+            rec.slug,
+            r.krunkit_pid
+        );
+        let stopped = request_stop(r.rest_port).is_ok() && process::wait_exit(pid, STOP_TIMEOUT);
+        if !stopped {
+            log!("{}: didn't shut down; killing it", rec.slug);
+            process::kill(pid);
+        }
     }
+    clear_running(dirs, rec);
 }
 
 fn services_socket(dirs: &Dirs, rec: &VmRecord) -> PathBuf {
     gvproxy::services_socket(&dirs.runtime.join("vms").join(&rec.slug))
-}
-
-/// The guest's address on its gvproxy network (not reachable from the host).
-pub fn ip(dirs: &Dirs, rec: &VmRecord) -> Result<Option<String>> {
-    let (Some(mac), Some(_)) = (&rec.mac, live(dirs, rec)) else {
-        return Ok(None);
-    };
-    // gvproxy may not be answering yet (or have died); there's no address
-    // then either.
-    Ok(gvproxy::lease(&services_socket(dirs, rec), mac)
-        .ok()
-        .flatten())
 }
 
 /// A stream to `port` in the guest, through gvproxy. Ok(Err) for errors
@@ -249,39 +270,33 @@ pub fn connect(
     rec: &VmRecord,
     port: u16,
 ) -> Result<std::result::Result<UnixStream, String>> {
-    let Some(ip) = ip(dirs, rec)? else {
-        return Ok(Err("no IP address yet".into()));
+    let ip = gvproxy::GUEST_IP;
+    let stream = match gvproxy::tunnel(&services_socket(dirs, rec), ip, port) {
+        Ok(stream) => stream,
+        Err(e) => return Ok(Err(format!("{e:#}"))),
     };
-    let stream = gvproxy::tunnel(&services_socket(dirs, rec), &ip, port)?;
     // gvproxy says OK whether or not the guest accepted the connection;
     // the servers we connect to (sshd) speak first, so wait for that.
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut buf = [0u8; 1];
-    let peeked = rustix::net::recv(&stream, &mut buf, rustix::net::RecvFlags::PEEK);
-    stream.set_read_timeout(None)?;
+    // (On macOS, setting a timeout fails with EINVAL once the other end
+    // has closed, so those errors mean "not yet" too.)
+    let peeked = stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .and_then(|()| {
+            let mut buf = [0u8; 1];
+            Ok(rustix::net::recv(&stream, &mut buf, rustix::net::RecvFlags::PEEK)?.0)
+        })
+        .and_then(|n| stream.set_read_timeout(None).map(|()| n));
     match peeked {
-        Ok((0, _)) => Ok(Err(format!("{ip}:{port}: connection closed"))),
+        Ok(0) => Ok(Err(format!("{ip}:{port}: connection closed"))),
         Ok(_) => Ok(Ok(stream)),
         Err(e) => Ok(Err(format!("{ip}:{port}: {e}"))),
     }
 }
 
-pub fn start(dirs: &Dirs, rec: &VmRecord) -> Result<()> {
-    if let Some(r) = live(dirs, rec) {
-        eprintln!(
-            "VM '{}' is already running (krunkit pid {})",
-            rec.slug, r.krunkit_pid
-        );
-        return Ok(());
-    }
-    cleanup(dirs, rec);
-    launch(dirs, rec)
-}
-
 /// Ask krunkit for an orderly shutdown: the guest sees a restart key
 /// press, which logind handles by shutting down (krunkit exits on both
 /// reboot and poweroff).
-fn request_stop(port: u16) -> Result<()> {
+pub fn request_stop(port: u16) -> Result<()> {
     let body = r#"{"state":"Stop"}"#;
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -295,38 +310,4 @@ fn request_stop(port: u16) -> Result<()> {
     let mut reply = String::new();
     let _ = stream.read_to_string(&mut reply);
     Ok(())
-}
-
-pub fn stop(dirs: &Dirs, rec: &VmRecord) -> Result<()> {
-    let Some(r) = live(dirs, rec) else {
-        cleanup(dirs, rec);
-        eprintln!("VM '{}' is not running", rec.slug);
-        return Ok(());
-    };
-    eprintln!("Stopping VM '{}'...", rec.slug);
-    if let Some(pid) = process::check(r.krunkit_pid, "krunkit") {
-        // SIGTERM is a hard kill for krunkit, so it's REST Stop, then
-        // SIGKILL if the guest doesn't shut down.
-        let stopped = request_stop(r.rest_port).is_ok() && process::wait_exit(pid, STOP_TIMEOUT);
-        if !stopped {
-            eprintln!("VM '{}' didn't shut down; killing it", rec.slug);
-            process::kill(pid);
-        }
-    }
-    cleanup(dirs, rec);
-    eprintln!("Stopped VM '{}'", rec.slug);
-    Ok(())
-}
-
-/// Clean up after a VM that isn't running: stop a leftover gvproxy (it
-/// normally exits with krunkit) and remove the run state and sockets.
-fn cleanup(dirs: &Dirs, rec: &VmRecord) {
-    if let Some(r) = running(dirs, rec)
-        && let Some(pid) = process::check(r.gvproxy_pid, "gvproxy")
-        && !process::wait_exit(pid, Duration::from_secs(2))
-    {
-        process::terminate(pid, Signal::TERM, Duration::from_secs(5));
-    }
-    let _ = fs::remove_file(rec.dir(dirs).join(RUNNING));
-    let _ = fs::remove_dir_all(dirs.runtime.join("vms").join(&rec.slug));
 }

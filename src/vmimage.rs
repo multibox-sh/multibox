@@ -324,20 +324,30 @@ pub fn prune(dirs: &Dirs, config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Where the raw version of `image` is (or will be).
+fn raw_target(dirs: &Dirs, image: &ImageFile) -> PathBuf {
+    let path = image.path(dirs);
+    if image.format == "raw" {
+        return path;
+    }
+    let stem = image.file.strip_suffix(".qcow2").unwrap_or(&image.file);
+    path.with_file_name(format!("{stem}.raw"))
+}
+
+/// Whether [`raw_path`] has nothing to convert.
+pub fn raw_path_exists(dirs: &Dirs, image: &ImageFile) -> bool {
+    raw_target(dirs, image).exists()
+}
+
 /// A raw version of `image`, converting from qcow2 the first time.
 pub fn raw_path(dirs: &Dirs, image: &ImageFile) -> Result<PathBuf> {
     let path = image.path(dirs);
-    if image.format == "raw" {
-        return Ok(path);
-    }
-    let stem = image.file.strip_suffix(".qcow2").unwrap_or(&image.file);
-    let raw = path.with_file_name(format!("{stem}.raw"));
+    let raw = raw_target(dirs, image);
     if raw.exists() {
         return Ok(raw);
     }
     let qemu_img = crate::exec::find_exe("qemu-img")
         .context("qemu-img is needed to convert images to raw (brew install qemu)")?;
-    eprintln!("Converting {} to raw (only needed once)...", image.file);
     let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     crate::exec::run(&crate::argv![
         qemu_img,

@@ -9,9 +9,13 @@
 //! The VM-facing side uses qemu's framing (`-listen-qemu`), which krunkit's
 //! `virtio-net,type=unixstream` and qemu's `-netdev stream` both speak.
 //! gvproxy exits when that stream closes, so it lives and dies with the VM.
+//!
+//! The guest always gets [`GUEST_IP`], from a static DHCP lease for its
+//! MAC address. So its address is known without asking gvproxy, and stays
+//! the same if gvproxy is restarted (a new gvproxy has no leases, and the
+//! guest only asks again when its lease runs out).
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -26,6 +30,9 @@ use crate::exec::command;
 /// The guest network. gvproxy's default, 192.168.127.0/24, contains podman
 /// machine's host gateway on macOS.
 const SUBNET: &str = "192.168.200.0/24";
+/// The guest's address on its network (not reachable from the host).
+pub const GUEST_IP: &str = "192.168.200.2";
+const CONFIG: &str = "gvproxy.yaml";
 /// Name of the VM-facing socket in the runtime directory.
 const NET_SOCKET: &str = "net.sock";
 /// Name of the services (HTTP API) socket in the runtime directory.
@@ -36,10 +43,16 @@ pub fn services_socket(runtime: &Path) -> PathBuf {
     runtime.join(SERVICES_SOCKET)
 }
 
-/// Start gvproxy with its sockets in `runtime`, and connect to its
-/// VM-facing socket. The connection is to be handed to the VM; gvproxy
-/// exits when it is closed.
-pub fn launch(exe: &Path, runtime: &Path, log: &Path) -> Result<(Child, UnixStream)> {
+/// gvproxy's configuration. With a configuration file, gvproxy adds no
+/// static lease or port forward of its own.
+fn config(mac: &str) -> String {
+    format!("stack:\n  subnet: {SUBNET}\n  dhcpStaticLeases:\n    {GUEST_IP}: \"{mac}\"\n")
+}
+
+/// Start gvproxy with its sockets in `runtime`, for a guest with MAC
+/// address `mac`, and connect to its VM-facing socket. The connection is to
+/// be handed to the VM; gvproxy exits when it is closed.
+pub fn launch(exe: &Path, runtime: &Path, log: &Path, mac: &str) -> Result<(Child, UnixStream)> {
     let net = runtime.join(NET_SOCKET);
     let services = services_socket(runtime);
     for sock in [&net, &services] {
@@ -50,17 +63,17 @@ pub fn launch(exe: &Path, runtime: &Path, log: &Path) -> Result<(Child, UnixStre
             _ => {}
         }
     }
+    let config_path = runtime.join(CONFIG);
+    std::fs::write(&config_path, config(mac))
+        .with_context(|| format!("Can't write {}", config_path.display()))?;
     let args = argv![
         exe,
+        "-config",
+        &config_path,
         "-listen-qemu",
         format!("unix://{}", net.display()),
         "-services",
         format!("unix://{}", services.display()),
-        // No host port forwarded to the guest's ssh.
-        "-ssh-port",
-        "-1",
-        "-subnet",
-        SUBNET,
     ];
     let mut child = process::spawn(command(&args), log)?;
 
@@ -83,59 +96,6 @@ pub fn launch(exe: &Path, runtime: &Path, log: &Path) -> Result<(Child, UnixStre
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-/// Send a request on the services socket; returns the stream positioned
-/// after the response headers, and the status code.
-fn request(services: &Path, method: &str, path: &str) -> Result<(BufReader<UnixStream>, u16)> {
-    let mut stream = UnixStream::connect(services)
-        .with_context(|| format!("Can't connect to {}", services.display()))?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    write!(
-        stream,
-        "{method} {path} HTTP/1.1\r\nHost: gvproxy\r\nConnection: close\r\n\r\n"
-    )?;
-    let mut reader = BufReader::new(stream);
-    let mut status_line = String::new();
-    reader.read_line(&mut status_line)?;
-    let status = parse_status(&status_line)
-        .with_context(|| format!("Bad response from gvproxy: {:?}", status_line.trim()))?;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
-            break;
-        }
-    }
-    Ok((reader, status))
-}
-
-fn parse_status(line: &str) -> Option<u16> {
-    let mut parts = line.split_whitespace();
-    parts.next()?.starts_with("HTTP/").then_some(())?;
-    parts.next()?.parse().ok()
-}
-
-/// DHCP leases, as IP address → MAC address.
-fn leases(services: &Path) -> Result<HashMap<String, String>> {
-    let (mut reader, status) = request(services, "GET", "/leases")?;
-    let mut body = String::new();
-    reader.read_to_string(&mut body)?;
-    if status != 200 {
-        bail!("gvproxy /leases failed ({status}): {}", body.trim());
-    }
-    serde_json::from_str(&body).context("Can't parse gvproxy leases")
-}
-
-/// The guest address leased to `mac`.
-pub fn lease(services: &Path, mac: &str) -> Result<Option<String>> {
-    Ok(lookup(&leases(services)?, mac))
-}
-
-fn lookup(leases: &HashMap<String, String>, mac: &str) -> Option<String> {
-    leases
-        .iter()
-        .find(|(_, m)| m.eq_ignore_ascii_case(mac))
-        .map(|(ip, _)| ip.clone())
 }
 
 /// A stream to `ip:port` in the guest. gvproxy answers a bare `OK` and the
@@ -170,22 +130,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status() {
-        assert_eq!(parse_status("HTTP/1.1 200 OK\r\n"), Some(200));
-        assert_eq!(parse_status("HTTP/1.1 404 Not Found\r\n"), Some(404));
-        assert_eq!(parse_status("OK"), None);
-    }
-
-    #[test]
-    fn leases() {
-        let leases: HashMap<String, String> = serde_json::from_str(
-            r#"{"192.168.200.1":"5a:94:ef:e4:0c:dd","192.168.200.3":"52:54:00:ab:cd:ef"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            lookup(&leases, "52:54:00:AB:CD:EF").as_deref(),
-            Some("192.168.200.3")
+    fn config_yaml() {
+        let yaml = config("52:54:00:ab:cd:ef");
+        assert!(yaml.contains("subnet: 192.168.200.0/24"));
+        assert!(
+            yaml.contains("192.168.200.2: \"52:54:00:ab:cd:ef\""),
+            "{yaml}"
         );
-        assert_eq!(lookup(&leases, "52:54:00:00:00:01"), None);
     }
 }

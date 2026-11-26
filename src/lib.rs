@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod commands;
 pub mod config;
+pub mod daemon;
 pub mod exec;
 pub mod image;
 pub mod kitty;
@@ -26,6 +27,7 @@ pub fn main() -> i32 {
         Command::List => (list::list().map(|()| 0), false),
         Command::Vm(cmd) => (commands::vm(cmd), false),
         Command::Vmimage(cmd) => (commands::vmimage(cmd), false),
+        Command::Daemon(cmd) => (commands::daemon(cmd), false),
         Command::Config(cmd) => (commands::config(cmd), false),
         Command::Select(args) => (commands::select(args), true),
         Command::Sandbox(SandboxCommand::Create(args)) => {

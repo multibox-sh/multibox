@@ -52,10 +52,15 @@ impl Dirs {
         self.vms().join(slug)
     }
 
+    /// The runtime directory, created if needed.
+    pub fn runtime_dir(&self) -> Result<PathBuf> {
+        ensure_private_dir(&self.runtime)?;
+        Ok(self.runtime.clone())
+    }
+
     /// Runtime directory for a VM's sockets, created if needed.
     pub fn vm_runtime(&self, slug: &str) -> Result<PathBuf> {
-        ensure_private_dir(&self.runtime)?;
-        let dir = self.runtime.join("vms").join(slug);
+        let dir = self.runtime_dir()?.join("vms").join(slug);
         std::fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
         Ok(dir)
     }

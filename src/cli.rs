@@ -28,6 +28,9 @@ pub enum Command {
     /// Manage VM images
     #[command(subcommand)]
     Vmimage(VmimageCommand),
+    /// Manage the daemon that runs VMs
+    #[command(subcommand)]
+    Daemon(DaemonCommand),
     /// Get and set values in ~/.config/multibox/multibox.toml
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -59,6 +62,17 @@ pub enum VmCommand {
         #[arg(default_value_t = 22)]
         port: u16,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// Run the daemon in the foreground (VM commands start it in the
+    /// background when needed)
+    Run,
+    /// Stop the daemon and all VMs
+    Stop,
+    /// Show whether the daemon is running
+    Status,
 }
 
 #[derive(Debug, Subcommand)]

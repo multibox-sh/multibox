@@ -2,10 +2,12 @@
 
 use anyhow::Result;
 
+use crate::daemon::client;
+use crate::daemon::protocol::{Request, VmInfo};
 use crate::exec::find_exe;
 use crate::openshell::list_sandboxes;
 use crate::paths::Dirs;
-use crate::vm::{self, VmState};
+use crate::vm;
 
 /// Print rows as left-aligned columns (the first row is the header).
 pub fn print_table<const N: usize>(rows: &[[String; N]]) {
@@ -43,21 +45,25 @@ pub fn list() -> Result<()> {
         Err(e) => eprintln!("mbox: can't list sandboxes: {e:#}"),
     }
 
-    for rec in vm::records(&dirs)? {
-        let (state, address) = match rec.backend.state(&dirs, &rec) {
-            Ok(VmState::Running) => {
-                let address = rec
-                    .backend
-                    .address(&dirs, &rec)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                (VmState::Running.to_string(), address)
-            }
-            Ok(state) => (state.to_string(), String::new()),
-            Err(e) => (format!("error: {e:#}"), String::new()),
-        };
-        rows.push(["vm".into(), rec.slug, state, address]);
+    // Without the daemon, no VM is running; don't start it just to list.
+    let vms = match client::try_request::<Vec<VmInfo>>(&dirs, Request::List)? {
+        Some(vms) => vms,
+        None => vm::records(&dirs)?
+            .into_iter()
+            .map(|rec| VmInfo {
+                slug: rec.slug,
+                state: "stopped".into(),
+                address: None,
+            })
+            .collect(),
+    };
+    for vm in vms {
+        rows.push([
+            "vm".into(),
+            vm.slug,
+            vm.state,
+            vm.address.unwrap_or_default(),
+        ]);
     }
 
     if rows.len() == 1 {
