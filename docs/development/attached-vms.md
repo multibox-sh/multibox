@@ -230,6 +230,32 @@ fit the daemon-owns-children model).
    Linux support, and it tests that the daemon's backend abstraction really
    holds two backends. See R8.
 
+   **Done (2026-11-26)**, tested end to end with RHEL 10.2: a qemu VM and
+   a krunkit VM running at once under one daemon; create, ssh, reboot
+   inside the guest, restart, delete; orphan cleanup of both after a
+   daemon SIGKILL. Throughput through the relay is ~230 MB/s, about the
+   same as krunkit.
+   - Select it with `mbox config set vm.backend qemu`. The backend is
+     chosen at create time and kept in `vm.json`, so existing VMs keep
+     theirs.
+   - Code: `src/vm/machine.rs` has everything that isn't
+     hypervisor-specific: gvproxy and the relay, the socketpair on fd 3,
+     `running.json`, first-boot detection, connect, and orphan stops.
+     `krunkit.rs` and `qemu.rs` only build the command line, create the
+     disk and request a shutdown. `Backend` in `src/vm/mod.rs` dispatches
+     between them, and `Stopper` (krunkit REST port or qemu QMP socket)
+     is kept in `running.json` so orphans can be stopped gracefully.
+   - qemu-specific choices: a qcow2 overlay backed by the image (no raw
+     conversion or APFS clone; qemu's qcow2 is safe against kills), the
+     edk2 firmware via `-bios` (no persistent EFI variables, like
+     krunkit), `virtconsole` for `hvc0`, `-netdev stream` with
+     `addr.type=fd`, and QMP `system_powerdown` on a socket in the
+     runtime directory to stop it (graceful in ~1.5 s).
+   - Differences from krunkit: a reboot inside the guest really reboots,
+     with the ISO still attached until the next start (cloud-init is
+     disabled by then, so it's harmless). The guest NIC is `enp0s1`
+     (virtio-net-pci), not `eth0`.
+
 ### Step 4: attached VMs
 
 Network isolation is no longer a separate later step: after the initial
@@ -878,3 +904,18 @@ the daemon would hand over one end of a socketpair.
   socket or given an fd by the daemon.
 - Which pieces of the backend are qemu-specific versus macOS-specific, so
   that step 5 is mostly swapping `hvf` for `kvm`?
+
+**Answered by step 3.** Almost nothing in the qemu backend is
+macOS-specific:
+- `accel()` (`hvf` vs `kvm`) and the firmware search, which already lists
+  Homebrew's `share/qemu`, `/usr/share/qemu` and Fedora's edk2 paths
+- the binary and machine type follow the architecture
+  (`qemu-system-aarch64`/`virt` or `qemu-system-x86_64`/`q35`), though
+  x86_64 is untested
+- outside the backend: `hdiutil` vs `xorriso` for the ISO (both still in
+  `cloudinit.rs`), and gvproxy's location (`gvproxy::exe` already lists
+  `/usr/libexec/podman/gvproxy`)
+
+So step 5 is mostly removing the "macOS only" check in
+`qemu::check_prerequisites` and testing: KVM access, x86_64 firmware, and
+`process::check` and `ps` on Linux.

@@ -44,7 +44,8 @@ MultiBox is opinionated
 1. VMs use [krunkit](https://github.com/containers/krunkit) and
    [gvproxy](https://github.com/containers/gvisor-tap-vsock) on MacOS, as installed with podman by the
    [podman installer](https://podman.io/) in `/opt/podman/bin` (Apple silicon, macOS 14 or newer;
-   also `brew install qemu` for `qemu-img`). VMs aren't supported on Linux at the moment
+   also `brew install qemu` for `qemu-img`). VMs can use qemu instead, experimentally
+   (`mbox config set vm.backend qemu`; `brew install qemu`). VMs aren't supported on Linux at the moment
    (libvirt support was removed; qemu-kvm support is planned).
 
 ## Installation
@@ -153,7 +154,7 @@ mbox vmimage list
 mbox vm create -i rhel-10.2 my-test   # then: ssh my-test.mbox.test
 mbox vm stop my-test
 mbox vm start my-test
-mbox vm restart my-test   # rebooting inside the VM stops it
+mbox vm restart my-test   # rebooting inside a krunkit VM stops it
 mbox vm delete my-test
 ```
 
@@ -188,7 +189,8 @@ reachable from the host: connect through `mbox vm ssh-proxy`.
 
 Configuration lives in `~/.config/multibox/multibox.toml`; images and VMs in
 `~/.local/share/multibox/`. Image data stays around until no image or VM
-uses it. The output of krunkit and gvproxy and the VM's console
-are logged to `krunkit.log`, `gvproxy.log` and `serial.log` in
+uses it. The output of krunkit (or qemu) and gvproxy and the VM's
+console are logged to `krunkit.log` (`qemu.log`), `gvproxy.log` and
+`serial.log` in
 `~/.local/share/multibox/vms/<name>/` (`serial.log` is started afresh on
 each boot).

@@ -5,30 +5,36 @@
 //! backend-specific files.
 //!
 //! VMs are run by the daemon ([`manager`]), which is the parent of every
-//! VM process; the `mbox vm` commands here are its clients. The backend is
-//! krunkit, so VMs currently only work on macOS.
+//! VM process; the `mbox vm` commands here are its clients. Each VM uses a
+//! [`Backend`], chosen when it is created: krunkit by default, or qemu
+//! (experimental) with `vm.backend = "qemu"` in multibox.toml. VMs
+//! currently only work on macOS.
 
 pub mod cloudinit;
 mod gvproxy;
 mod krunkit;
+mod machine;
 pub mod manager;
 mod netrelay;
 pub(crate) mod process;
+mod qemu;
 mod ssh_proxy;
 
 pub use ssh_proxy::ssh_proxy;
 
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::config::Config;
 use crate::daemon::client;
 use crate::daemon::protocol::{Created, Request};
 use crate::paths::{Dirs, read_json, write_json};
 use crate::project::is_valid_slug;
-use crate::vmimage::ImageFile;
+use crate::vmimage::{self, ImageFile};
 
 const RECORD: &str = "vm.json";
 const ISO: &str = "cloudinit.iso";
@@ -38,6 +44,77 @@ const MAX_SLUG_LEN: usize = 63;
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     Krunkit,
+    Qemu,
+}
+
+impl fmt::Display for Backend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Backend::Krunkit => "krunkit",
+            Backend::Qemu => "qemu",
+        })
+    }
+}
+
+impl Backend {
+    /// The backend for new VMs: `vm.backend` in multibox.toml, else the
+    /// platform's default.
+    fn for_new_vm(config: &Config) -> Result<Backend> {
+        match config.get("vm.backend")?.as_deref() {
+            None if cfg!(target_os = "macos") => Ok(Backend::Krunkit),
+            None => Ok(Backend::Qemu),
+            Some("krunkit") => Ok(Backend::Krunkit),
+            Some("qemu") => Ok(Backend::Qemu),
+            Some(other) => bail!("Unknown vm.backend '{other}' (use 'krunkit' or 'qemu')"),
+        }
+    }
+
+    fn check_prerequisites(self) -> Result<()> {
+        match self {
+            Backend::Krunkit => krunkit::check_prerequisites(),
+            Backend::Qemu => qemu::check_prerequisites(),
+        }?;
+        gvproxy::exe()?;
+        Ok(())
+    }
+
+    /// Create the VM's disk from its image.
+    fn create_disk(self, dirs: &Dirs, rec: &VmRecord, say: &dyn Fn(&str)) -> Result<()> {
+        match self {
+            Backend::Krunkit => {
+                if !vmimage::raw_path_exists(dirs, &rec.image) {
+                    say(&format!(
+                        "Converting {} to raw (only needed once)...",
+                        rec.image.file
+                    ));
+                }
+                krunkit::create_disk(dirs, rec, &vmimage::raw_path(dirs, &rec.image)?)
+            }
+            Backend::Qemu => qemu::create_disk(dirs, rec, &rec.image),
+        }
+    }
+
+    fn command(self, spec: &machine::Spec) -> Result<machine::VmCommand> {
+        match self {
+            Backend::Krunkit => krunkit::command(spec),
+            Backend::Qemu => qemu::command(spec),
+        }
+    }
+
+    /// The name of the VM's process (for checking a pid).
+    fn process_name(self) -> &'static str {
+        match self {
+            Backend::Krunkit => "krunkit",
+            Backend::Qemu => qemu::QEMU,
+        }
+    }
+
+    fn log_name(self) -> &'static str {
+        match self {
+            Backend::Krunkit => "krunkit.log",
+            Backend::Qemu => "qemu.log",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

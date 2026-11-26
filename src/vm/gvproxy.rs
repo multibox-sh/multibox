@@ -39,6 +39,23 @@ const NET_SOCKET: &str = "net.sock";
 const SERVICES_SOCKET: &str = "gvproxy.sock";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Where podman's packages install gvproxy (it is usually not on PATH).
+const LOCATIONS: &[&str] = &[
+    "/opt/podman/bin/gvproxy", // podman installer (macOS)
+    "/opt/homebrew/opt/podman/libexec/podman/gvproxy", // Homebrew
+    "/usr/libexec/podman/gvproxy", // Fedora etc.
+    "/usr/local/libexec/podman/gvproxy",
+];
+
+pub fn exe() -> Result<PathBuf> {
+    if let Some(path) = LOCATIONS.iter().map(Path::new).find(|p| p.exists()) {
+        return Ok(path.to_path_buf());
+    }
+    crate::exec::find_exe("gvproxy").context(
+        "gvproxy is required; install podman (on macOS, from https://podman.io; it includes gvproxy)",
+    )
+}
+
 pub fn services_socket(runtime: &Path) -> PathBuf {
     runtime.join(SERVICES_SOCKET)
 }

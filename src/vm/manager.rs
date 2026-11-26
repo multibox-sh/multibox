@@ -1,7 +1,7 @@
 //! The daemon's VM manager: owns every running VM as a child process.
 //!
 //! Operations on one VM are serialized by a per-VM lock. Each running VM
-//! has a reaper thread that waits for krunkit to exit and then forgets the
+//! has a reaper thread that waits for its process to exit and then forgets the
 //! VM, so the table of running VMs is always the truth.
 
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use rustix::process::Pid;
 
 use super::{
-    Backend, ISO, VmRecord, cloudinit, krunkit, random_mac, record, records, ssh_proxy,
+    Backend, ISO, VmRecord, cloudinit, machine, random_mac, record, records, ssh_proxy,
     validate_slug, write_record,
 };
 use crate::config::Config;
@@ -34,13 +34,13 @@ const POLL: Duration = Duration::from_secs(1);
 
 struct RunningVm {
     pid: u32,
-    rest_port: u16,
+    stopper: machine::Stopper,
     exited: Mutex<bool>,
     cond: Condvar,
 }
 
 impl RunningVm {
-    /// Wait up to `timeout` for krunkit to have exited and been cleaned up.
+    /// Wait up to `timeout` for the VM process to have exited and been cleaned up.
     fn wait(&self, timeout: Duration) -> bool {
         let guard = self.exited.lock().unwrap();
         let (guard, _) = self
@@ -98,7 +98,7 @@ impl Manager {
         let recs = records(&self.dirs)?;
         std::thread::scope(|s| {
             for rec in &recs {
-                s.spawn(|| krunkit::stop_orphan(&self.dirs, rec));
+                s.spawn(|| machine::stop_orphan(&self.dirs, rec));
             }
         });
         Ok(())
@@ -150,20 +150,14 @@ impl Manager {
             org_id: config.require("rhel.org_id")?,
             activation_key: config.require("rhel.activation_key")?,
         };
-        krunkit::check_prerequisites()?;
-        if !vmimage::raw_path_exists(dirs, &image) {
-            say(&format!(
-                "Converting {} to raw (only needed once)...",
-                image.file
-            ));
-        }
-        let base = vmimage::raw_path(dirs, &image)?;
+        let backend = Backend::for_new_vm(&config)?;
+        backend.check_prerequisites()?;
 
         let rec = VmRecord {
             slug: slug.into(),
             image_name: image_name.into(),
             image,
-            backend: Backend::Krunkit,
+            backend,
             mac: Some(random_mac()?),
             created: now(),
             provisioned: false,
@@ -177,7 +171,7 @@ impl Manager {
             &cloudinit::meta_data(slug),
             &cloudinit::user_data(slug, ssh_key, Some(&rhel)),
         )
-        .and_then(|()| krunkit::create_disk(dirs, &rec, &base))
+        .and_then(|()| backend.create_disk(dirs, &rec, say))
         .and_then(|()| self.launch(&rec, say));
         if let Err(e) = result {
             bail!("{e:#}\nClean up with: mbox vm delete {slug}");
@@ -196,14 +190,14 @@ impl Manager {
         if self.shutting_down.load(Ordering::SeqCst) {
             bail!("The daemon is shutting down");
         }
-        let krunkit::Launched {
+        let machine::Launched {
             mut child,
             relay,
-            rest_port,
-        } = krunkit::launch(&self.dirs, rec)?;
+            stopper,
+        } = machine::launch(&self.dirs, rec)?;
         let vm = Arc::new(RunningVm {
             pid: child.id(),
-            rest_port,
+            stopper,
             exited: Mutex::new(false),
             cond: Condvar::new(),
         });
@@ -212,21 +206,21 @@ impl Manager {
             .unwrap()
             .insert(rec.slug.clone(), vm.clone());
         say(&format!(
-            "Started VM '{}' (krunkit pid {})",
-            rec.slug, vm.pid
+            "Started VM '{}' ({} pid {})",
+            rec.slug, rec.backend, vm.pid
         ));
 
         let mgr = self.clone();
         let rec = rec.clone();
         std::thread::spawn(move || {
             let status = child.wait();
-            // The relay finishes once krunkit's side of the network closes,
+            // The relay finishes once the VM's side of the network closes,
             // after stopping gvproxy.
             let _ = relay.join();
-            krunkit::clear_running(&mgr.dirs, &rec);
+            machine::clear_running(&mgr.dirs, &rec);
             match status {
-                Ok(status) => log!("{}: krunkit exited ({status})", rec.slug),
-                Err(e) => log!("{}: waiting for krunkit: {e}", rec.slug),
+                Ok(status) => log!("{}: {} exited ({status})", rec.slug, rec.backend),
+                Err(e) => log!("{}: waiting for {}: {e}", rec.slug, rec.backend),
             }
             {
                 let mut running = mgr.running.lock().unwrap();
@@ -249,12 +243,12 @@ impl Manager {
     fn start_locked(self: &Arc<Self>, rec: &VmRecord, say: Say) -> Result<()> {
         if let Some(vm) = self.running(&rec.slug) {
             say(&format!(
-                "VM '{}' is already running (krunkit pid {})",
-                rec.slug, vm.pid
+                "VM '{}' is already running ({} pid {})",
+                rec.slug, rec.backend, vm.pid
             ));
             return Ok(());
         }
-        krunkit::check_prerequisites()?;
+        rec.backend.check_prerequisites()?;
         self.launch(rec, say)
     }
 
@@ -322,7 +316,7 @@ impl Manager {
             if self.running(slug).is_none() {
                 bail!("VM '{slug}' stopped");
             }
-            match krunkit::connect(&self.dirs, &rec, port)? {
+            match machine::connect(&self.dirs, &rec, port)? {
                 Ok(stream) => return Ok(stream),
                 // Expected while the VM is booting.
                 Err(e) if Instant::now() >= deadline => {
@@ -355,12 +349,18 @@ impl Manager {
 }
 
 /// REST Stop, then SIGKILL if the guest doesn't shut down in time (SIGTERM
-/// is a hard kill for krunkit anyway). Returns once the VM is cleaned up.
+/// is a hard kill for krunkit). Returns once the VM is cleaned up.
 fn stop_vm(slug: &str, vm: &RunningVm) {
-    let requested = krunkit::request_stop(vm.rest_port).is_ok();
-    if !(requested && vm.wait(krunkit::STOP_TIMEOUT)) {
+    let requested = match vm.stopper.request_stop() {
+        Ok(()) => true,
+        Err(e) => {
+            log!("{slug}: can't request a shutdown: {e:#}");
+            false
+        }
+    };
+    if !(requested && vm.wait(machine::STOP_TIMEOUT)) {
         log!("{slug}: didn't shut down; killing it");
-        // krunkit is our child and isn't reaped until the reaper's wait
+        // The VM process is our child and isn't reaped until the reaper's wait
         // returns, so the pid can't have been reused.
         if let Some(pid) = Pid::from_raw(vm.pid as i32) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
