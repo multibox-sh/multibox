@@ -23,6 +23,7 @@ output) and write a known_hosts file keyed by `<slug>.mbox.test`.
 Forward the control socket to VM's with a pre-minted credential that is
 scoped to that VM. The sandbox can only create its own vms (though they are
 visible to the host). When the sandbox is deleted, any VMs go with it.
+See [attached-vms.md](attached-vms.md) for the design questions.
 
 ### Switch from vfkit to krunkit on MacOS
 
