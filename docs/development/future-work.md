@@ -46,6 +46,47 @@ but general network access complete ruins the openshell sandbox.
 - We run a http proxy - could be general like iron-proxy or something specific like a proxy just for package installation - on the host as one of those services
 - We configure the VM to use that proxy for package
 
+### Faster networking for attached VMs on macOS
+
+On macOS, an attached VM's frames reach the in-sandbox gvproxy by going
+into podman machine through podman's gvproxy and krunkit, then through
+OpenShell's supervisor, openshell-sandbox and the mbox relay. Outgoing
+traffic comes back out the same way. That's 12 passes through a userspace
+process and 3 gVisor stacks, against 8 and 1 on Linux. See
+[attached-vm-packet-path.html](attached-vm-packet-path.html) for the hop by
+hop diagrams.
+
+First, measure throughput once step 4 works, on macOS and on Linux
+(hardware differences will make an exact comparison hard). Run iperf3 to a
+server on the sandbox's loopback (`192.168.200.254` in the guest) to
+measure the tunnel without the egress path.
+
+Possible approaches if it's too slow:
+- **vsock + unix socket (next research spike).** Wrap krunkit (via
+  `helper_binaries_dir` in containers.conf) to add a `virtio-vsock` device to
+  podman machine, if krunkit accepts more than one. A forwarder in podman
+  machine bridges it to a unix socket on a volume mounted into the sandbox
+  (podman driver config), where gvproxy listens. The tunnel would skip
+  podman's gvproxy, the OpenShell relays and the mbox relay. Passing fds
+  with SCM_RIGHTS instead of forwarding isn't worth it: fds can't cross
+  the VM boundary, and AF_VSOCK is blocked in the sandbox.
+- **`podman machine ssh` to a forwarder.** Same as above, but without
+  changing podman. It still goes through podman's gvproxy (the ssh port is
+  a gvproxy forward) and adds ssh crypto, but it skips the OpenShell relays,
+  and it needs no daemon port in policy and no token.
+- **Bigger MTU** on the in-sandbox gvproxy (passed to the guest by DHCP), so
+  fewer frames pass through every hop.
+- **Batching frames** in the daemon's netrelay and the in-sandbox relay.
+- **gvproxy dials the daemon itself** (a patch adding a connect mode), which
+  removes the in-sandbox relay. A small win, and the guest could then reach
+  the daemon port.
+- **Find out whether OpenShell's `control.sock` copies the data** or passes
+  fds. If it copies, that's two copies to raise upstream.
+
+Running our own VM instead of podman machine, or running attached VMs
+nested inside podman machine, would also shorten the path, but either seems
+excessive.
+
 ### Proxy for RHEL packages
 
 We care specifically about RHEL VMs, so they need to be able to install packages. We don't really want to just hand the sandbox an org ID and activation key.

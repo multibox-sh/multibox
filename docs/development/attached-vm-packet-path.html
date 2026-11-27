@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attached VM Packet Path</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one wide wiring diagram up top, then a hop ledger and short notes in a 72ch column. */
+:root {
+  --bg: #f6f7f9;
+  --fg: #1b2230;
+  --muted: #5d6676;
+  --line: #c9cfd9;
+  --box: #ffffff;
+  --kernel: #e6e9ef;
+  --tunnel: #2563b0;
+  --egress: #b45309;
+  --font-head: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161d; --fg: #e3e7ee; --muted: #98a2b3; --line: #3a4352;
+    --box: #1b212b; --kernel: #232b37; --tunnel: #6ea8ff; --egress: #f0a050;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161d; --fg: #e3e7ee; --muted: #98a2b3; --line: #3a4352;
+  --box: #1b212b; --kernel: #232b37; --tunnel: #6ea8ff; --egress: #f0a050;
+  color-scheme: dark;
+}
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--font-body); font-size: 15px; line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 2rem 4rem;
+}
+main { max-width: 1180px; margin: 0 auto; display: grid; gap: 2rem; }
+.prose { max-width: 72ch; min-width: 0; }
+h1, h2 { font-family: var(--font-head); text-wrap: balance; line-height: 1.2; margin: 0; }
+h1 { font-size: 1.9rem; font-weight: 600; }
+h2 { font-size: 1.25rem; font-weight: 600; margin-bottom: .6rem; }
+p { margin: .5rem 0; }
+code { font-family: var(--font-mono); font-size: .86em; }
+.lede { color: var(--muted); max-width: 72ch; margin-top: .6rem; }
+.tunnel { color: var(--tunnel); font-weight: 600; }
+.egress { color: var(--egress); font-weight: 600; }
+
+figure { margin: 0; }
+.scroll { overflow-x: auto; }
+svg.diagram { display: block; width: 100%; min-width: 900px; height: auto; font-family: var(--font-body); }
+figcaption { color: var(--muted); font-size: .9rem; max-width: 80ch; margin-top: .6rem; }
+
+/* SVG parts */
+.host { fill: none; stroke: var(--fg); stroke-width: 1.4; }
+.vm { fill: none; stroke: var(--fg); stroke-width: 1.6; stroke-dasharray: 8 5; }
+.ctr { fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-dasharray: 2 3; }
+.proc { fill: var(--box); stroke: var(--line); stroke-width: 1.2; }
+.kern { fill: var(--kernel); stroke: none; }
+.net { fill: var(--box); stroke: var(--fg); stroke-width: 1.2; }
+.t-title { font-size: 13px; font-weight: 600; fill: var(--fg); }
+.t-sub { font-size: 11px; fill: var(--muted); }
+.t-zone { font-size: 12px; font-weight: 600; fill: var(--fg); letter-spacing: .02em; }
+.t-zone-sub { font-size: 11px; fill: var(--muted); }
+.t-lbl { font-size: 11px; fill: var(--muted); font-family: var(--font-mono); }
+.lane-t { fill: none; stroke: var(--tunnel); stroke-width: 2.5; stroke-linejoin: round; }
+.lane-e { fill: none; stroke: var(--egress); stroke-width: 2.5; stroke-linejoin: round; }
+.leg-w { fill: none; stroke: var(--fg); }
+/* Line width = how deeply the guest's traffic is nested at that hop. */
+.w0 { stroke-width: 1.25; }
+.w1 { stroke-width: 2.5; }
+.w2 { stroke-width: 4; }
+.w3 { stroke-width: 6.5; }
+.head-t { fill: var(--tunnel); }
+.head-e { fill: var(--egress); }
+.badge-t circle { fill: var(--tunnel); }
+.badge-e circle { fill: var(--egress); }
+.badge-t text, .badge-e text { fill: var(--bg); font-size: 10px; font-weight: 600; text-anchor: middle; font-family: var(--font-body); }
+.leg-txt { font-size: 12px; fill: var(--fg); }
+.leg-sub { font-size: 11px; fill: var(--muted); }
+
+/* Ledger */
+.ledger-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+th, td { text-align: left; vertical-align: top; padding: .45rem .7rem; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+td.n { font-variant-numeric: tabular-nums; width: 2.2rem; }
+td.n span { display: inline-grid; place-items: center; width: 1.45rem; height: 1.45rem; border-radius: 50%; color: var(--bg); font-weight: 600; font-size: .75rem; }
+tr.t td.n span { background: var(--tunnel); }
+tr.e td.n span { background: var(--egress); }
+td.via { font-family: var(--font-mono); font-size: .82rem; white-space: nowrap; }
+td.nest { white-space: nowrap; color: var(--muted); font-size: .82rem; }
+td.nest .bar { display: inline-block; vertical-align: middle; width: 1.6rem; margin-right: .45rem; background: currentColor; }
+td.nest .bar.w0 { height: 1.25px; } td.nest .bar.w1 { height: 2.5px; } td.nest .bar.w2 { height: 4px; } td.nest .bar.w3 { height: 6.5px; }
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; }
+.fact { border-top: 2px solid var(--line); padding-top: .5rem; min-width: 0; }
+.fact b { display: block; font-family: var(--font-head); font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.fact span { color: var(--muted); font-size: .88rem; }
+
+.opts { display: grid; gap: 1.1rem; }
+.opt h3 { font-size: 1rem; margin: 0 0 .2rem; font-family: var(--font-head); font-weight: 600; }
+.opt p { margin: .2rem 0; }
+.opt .cost { color: var(--muted); }
+ul { padding-left: 1.2rem; margin: .4rem 0; }
+li { margin: .3rem 0; }
+</style>
+
+<main>
+  <header>
+    <h1>Attached VM packet path</h1>
+    <p class="lede">Every hop and process a packet from a sandbox's VM passes through on its way to a remote host. This is macOS with the planned step 4 design: gvproxy in the sandbox, with the daemon relaying the VM's network stream to it. Hops come from the design doc and the spike, plus a look at the running podman machine (<code>podman inspect</code>, <code>ss</code> in its namespaces). A Linux version of the same path follows for comparison.</p>
+  </header>
+
+  <figure>
+    <div class="scroll">
+    <svg class="diagram" viewBox="0 0 1200 860" role="img" aria-label="A packet from the attached VM goes out through krunkit and the mbox daemon, into podman machine through podman's gvproxy and krunkit, through the OpenShell supervisor and sandbox relay to the in-sandbox gvproxy, then back out the same way through the supervisor, podman's krunkit and gvproxy to the internet.">
+      <defs>
+        <!-- Fixed-size heads whose base sits on the line's end, so thick lines don't show past the tip. -->
+        <marker id="ah-t" viewBox="0 0 10 10" refX="0.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="head-t" d="M0,0 L10,5 L0,10 z"/></marker>
+        <marker id="ah-e" viewBox="0 0 10 10" refX="0.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="head-e" d="M0,0 L10,5 L0,10 z"/></marker>
+      </defs>
+
+      <!-- macOS host -->
+      <rect class="host" x="16" y="16" width="1068" height="828" rx="6"/>
+      <text class="t-zone" x="32" y="40">macOS host</text>
+
+      <!-- Legend -->
+      <g transform="translate(36,72)">
+        <line class="lane-t" x1="0" y1="0" x2="34" y2="0" marker-end="url(#ah-t)"/>
+        <text class="leg-txt" x="46" y="4">Frame tunnel</text>
+        <text class="leg-sub" x="46" y="19">guest Ethernet frames with a 4-byte length prefix, carried in streams</text>
+        <line class="lane-e" x1="0" y1="44" x2="34" y2="44" marker-end="url(#ah-e)"/>
+        <text class="leg-txt" x="46" y="48">Egress</text>
+        <text class="leg-sub" x="46" y="63">the guest's TCP payload after gvproxy dials out for it</text>
+        <rect class="vm" x="0" y="84" width="34" height="20"/>
+        <text class="leg-txt" x="46" y="98">VM boundary</text>
+        <rect class="ctr" x="0" y="118" width="34" height="20"/>
+        <text class="leg-txt" x="46" y="132">Container boundary</text>
+        <rect class="proc" x="0" y="152" width="34" height="20" rx="3"/>
+        <text class="leg-txt" x="46" y="166">Process (a userspace copy)</text>
+        <rect class="kern" x="0" y="186" width="34" height="20"/>
+        <text class="leg-txt" x="46" y="200">Kernel network stack</text>
+
+        <text class="t-zone" x="0" y="244">Line width = nesting</text>
+        <line class="leg-w w0" x1="0" y1="266" x2="34" y2="266"/>
+        <text class="leg-txt" x="46" y="270">Byte stream</text>
+        <text class="leg-sub" x="132" y="270">no packets inside it (hop 15)</text>
+        <line class="leg-w w1" x1="0" y1="292" x2="34" y2="292"/>
+        <text class="leg-txt" x="46" y="296">Packets</text>
+        <text class="leg-sub" x="132" y="296">frames of a TCP stream on a link (hop 1)</text>
+        <line class="leg-w w2" x1="0" y1="318" x2="34" y2="318"/>
+        <text class="leg-txt" x="46" y="322">Packets in a stream</text>
+        <text class="leg-sub" x="180" y="322">guest frames, length-prefixed (hop 2)</text>
+        <line class="leg-w w3" x1="0" y1="344" x2="34" y2="344"/>
+        <text class="leg-txt" x="46" y="348">Packets in a stream in packets</text>
+        <text class="leg-sub" x="46" y="363">the tunnel's TCP segments, as podman frames (hop 4)</text>
+      </g>
+
+      <!-- podman machine VM -->
+      <rect class="vm" x="560" y="56" width="504" height="520" rx="4"/>
+      <text class="t-zone" x="576" y="80">podman machine VM</text>
+      <text class="t-zone-sub" x="716" y="80">Fedora CoreOS, run by podman's krunkit</text>
+
+      <!-- sandbox container -->
+      <rect class="ctr" x="580" y="96" width="464" height="232" rx="3"/>
+      <text class="t-zone" x="596" y="118">sandbox container</text>
+      <text class="t-zone-sub" x="724" y="118">network: none, seccomp on connect()</text>
+
+      <rect class="proc" x="600" y="136" width="150" height="60" rx="4"/>
+      <text class="t-title" x="675" y="162" text-anchor="middle">gvproxy</text>
+      <text class="t-sub" x="675" y="180" text-anchor="middle">attached VM's, gVisor stack</text>
+
+      <rect class="proc" x="600" y="248" width="150" height="60" rx="4"/>
+      <text class="t-title" x="675" y="274" text-anchor="middle">mbox relay</text>
+      <text class="t-sub" x="675" y="292" text-anchor="middle">in-sandbox client</text>
+
+      <rect class="proc" x="880" y="136" width="148" height="172" rx="4"/>
+      <text class="t-title" x="954" y="200" text-anchor="middle">openshell-sandbox</text>
+      <text class="t-sub" x="954" y="218" text-anchor="middle">PID 1</text>
+      <text class="t-sub" x="954" y="234" text-anchor="middle">127.0.0.1 relay</text>
+      <text class="t-sub" x="954" y="250" text-anchor="middle">policy DNS</text>
+
+      <!-- supervisor container -->
+      <rect class="ctr" x="580" y="352" width="464" height="96" rx="3"/>
+      <text class="t-zone" x="596" y="374">supervisor container</text>
+      <text class="t-zone-sub" x="596" y="390">podman machine's netns</text>
+      <rect class="proc" x="880" y="380" width="148" height="52" rx="4"/>
+      <text class="t-title" x="954" y="404" text-anchor="middle">openshell-supervisor</text>
+      <text class="t-sub" x="954" y="420" text-anchor="middle">policy check, dials</text>
+
+      <!-- podman machine kernel -->
+      <rect class="kern" x="580" y="488" width="464" height="48"/>
+      <text class="t-title" x="596" y="510">kernel TCP/IP</text>
+      <text class="t-sub" x="596" y="526">eth0 = virtio-net, 192.168.127.2</text>
+
+      <!-- macOS kernel -->
+      <rect class="kern" x="36" y="770" width="1028" height="50"/>
+      <text class="t-title" x="52" y="792">macOS kernel</text>
+      <text class="t-sub" x="52" y="808">loopback, en0</text>
+
+      <!-- Attached VM -->
+      <rect class="vm" x="36" y="596" width="156" height="148" rx="4"/>
+      <text class="t-zone" x="48" y="618">attached VM</text>
+      <rect class="kern" x="52" y="640" width="120" height="60"/>
+      <text class="t-title" x="112" y="666" text-anchor="middle">guest kernel</text>
+      <text class="t-sub" x="112" y="684" text-anchor="middle">virtio-net</text>
+
+      <!-- Host processes -->
+      <rect class="proc" x="232" y="640" width="112" height="60" rx="4"/>
+      <text class="t-title" x="288" y="666" text-anchor="middle">krunkit</text>
+      <text class="t-sub" x="288" y="684" text-anchor="middle">attached VM's</text>
+
+      <rect class="proc" x="400" y="640" width="132" height="60" rx="4"/>
+      <text class="t-title" x="466" y="666" text-anchor="middle">mbox daemon</text>
+      <text class="t-sub" x="466" y="684" text-anchor="middle">netrelay</text>
+
+      <rect class="proc" x="640" y="640" width="160" height="60" rx="4"/>
+      <text class="t-title" x="720" y="666" text-anchor="middle">gvproxy</text>
+      <text class="t-sub" x="720" y="684" text-anchor="middle">podman machine's</text>
+
+      <rect class="proc" x="880" y="640" width="168" height="60" rx="4"/>
+      <text class="t-title" x="964" y="666" text-anchor="middle">krunkit</text>
+      <text class="t-sub" x="964" y="684" text-anchor="middle">podman machine's</text>
+
+      <!-- Internet -->
+      <rect class="net" x="1108" y="780" width="80" height="44" rx="22"/>
+      <text class="t-title" x="1148" y="807" text-anchor="middle">Internet</text>
+
+      <!-- ===== Tunnel lane (width = nesting depth, w0..w3) ===== -->
+      <line class="lane-t w1" x1="172" y1="670" x2="221" y2="670" marker-end="url(#ah-t)"/>
+      <line class="lane-t w2" x1="344" y1="670" x2="389" y2="670" marker-end="url(#ah-t)"/>
+      <polyline class="lane-t w2" points="466,700 466,788 760,788 760,711" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="613" y="780" text-anchor="middle">TCP 127.0.0.1</text>
+      <line class="lane-t w3" x1="800" y1="656" x2="869" y2="656" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="840" y="674" text-anchor="middle">unixgram</text>
+      <line class="lane-t w3" x1="930" y1="640" x2="930" y2="547" marker-end="url(#ah-t)"/>
+      <line class="lane-t w2" x1="930" y1="488" x2="930" y2="443" marker-end="url(#ah-t)"/>
+      <line class="lane-t w2" x1="930" y1="380" x2="930" y2="319" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="918" y="346" text-anchor="end">control.sock</text>
+      <line class="lane-t w2" x1="880" y1="278" x2="761" y2="278" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="815" y="266" text-anchor="middle">loopback TCP</text>
+      <line class="lane-t w2" x1="675" y1="248" x2="675" y2="207" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="690" y="226">unix socket</text>
+
+      <!-- ===== Egress lane ===== -->
+      <line class="lane-e w0" x1="750" y1="158" x2="869" y2="158" marker-end="url(#ah-e)"/>
+      <text class="t-lbl" x="815" y="147" text-anchor="middle">loopback TCP</text>
+      <line class="lane-e w0" x1="1000" y1="308" x2="1000" y2="369" marker-end="url(#ah-e)"/>
+      <line class="lane-e w0" x1="1000" y1="432" x2="1000" y2="477" marker-end="url(#ah-e)"/>
+      <line class="lane-e w1" x1="1000" y1="536" x2="1000" y2="629" marker-end="url(#ah-e)"/>
+      <text class="t-lbl" x="1012" y="604">virtio-net</text>
+      <line class="lane-e w1" x1="880" y1="684" x2="811" y2="684" marker-end="url(#ah-e)"/>
+      <polyline class="lane-e w0" points="700,700 700,806 1097,806" marker-end="url(#ah-e)"/>
+
+      <!-- ===== Badges (hop numbers) ===== -->
+      <g class="badge-t"><circle cx="202" cy="670" r="9"/><text x="202" y="673.5">1</text></g>
+      <g class="badge-t"><circle cx="372" cy="670" r="9"/><text x="372" y="673.5">2</text></g>
+      <g class="badge-t"><circle cx="466" cy="736" r="9"/><text x="466" y="739.5">3</text></g>
+      <g class="badge-t"><circle cx="820" cy="656" r="9"/><text x="820" y="659.5">4</text></g>
+      <g class="badge-t"><circle cx="930" cy="588" r="9"/><text x="930" y="591.5">5</text></g>
+      <g class="badge-t"><circle cx="930" cy="461" r="9"/><text x="930" y="464.5">6</text></g>
+      <g class="badge-t"><circle cx="930" cy="344" r="9"/><text x="930" y="347.5">7</text></g>
+      <g class="badge-t"><circle cx="850" cy="278" r="9"/><text x="850" y="281.5">8</text></g>
+      <g class="badge-t"><circle cx="675" cy="224" r="9"/><text x="675" y="227.5">9</text></g>
+      <g class="badge-e"><circle cx="780" cy="158" r="9"/><text x="780" y="161.5">10</text></g>
+      <g class="badge-e"><circle cx="1000" cy="344" r="9"/><text x="1000" y="347.5">11</text></g>
+      <g class="badge-e"><circle cx="1000" cy="461" r="9"/><text x="1000" y="464.5">12</text></g>
+      <g class="badge-e"><circle cx="1000" cy="572" r="9"/><text x="1000" y="575.5">13</text></g>
+      <g class="badge-e"><circle cx="860" cy="684" r="9"/><text x="860" y="687.5">14</text></g>
+      <g class="badge-e"><circle cx="700" cy="740" r="9"/><text x="700" y="743.5">15</text></g>
+      <g class="badge-e"><circle cx="1074" cy="806" r="9"/><text x="1074" y="809.5">16</text></g>
+    </svg>
+    </div>
+    <figcaption>A packet leaves the attached VM in the <span class="tunnel">frame tunnel</span>, which reaches the sandbox only by entering podman machine (hops 3–7). After gvproxy in the sandbox ends the guest's TCP connection, the bytes go back out of podman machine as <span class="egress">egress</span> (hops 10–16). podman machine's krunkit and gvproxy carry the packet twice, once in each lane. Line width shows how deeply the guest's traffic is nested at each hop. It is thickest at hops 4–5, where the guest's frames ride in the tunnel's TCP stream, and that stream is itself cut into podman machine's frames.</figcaption>
+  </figure>
+
+  <section class="facts" aria-label="Tally">
+    <div class="fact"><b>12</b><span>passes through a userspace process. Four processes are passed twice: podman's gvproxy and krunkit, openshell-sandbox and openshell-supervisor.</span></div>
+    <div class="fact"><b>3</b><span>gVisor network stacks: the sandbox's gvproxy once and podman's gvproxy twice. These are the CPU-heavy hops.</span></div>
+    <div class="fact"><b>4</b><span>TCP connections in series for egress: guest→gvproxy, gvproxy→loopback relay, supervisor→podman's gvproxy, podman's gvproxy→remote host.</span></div>
+    <div class="fact"><b>3</b><span>VM boundary crossings: out of the attached VM, into podman machine, back out of podman machine.</span></div>
+  </section>
+
+  <section class="prose">
+    <h2>Hop by hop on macOS</h2>
+  </section>
+  <div class="ledger-wrap">
+    <table>
+      <thead><tr><th>#</th><th>From → to</th><th>Carried over</th><th>Nesting</th><th>What happens</th></tr></thead>
+      <tbody>
+        <tr class="t"><td class="n"><span>1</span></td><td>guest kernel → krunkit</td><td class="via">virtio-net</td><td class="nest"><i class="bar w1"></i>packets</td><td>The frame leaves the attached VM through krunkit's virtio queue.</td></tr>
+        <tr class="t"><td class="n"><span>2</span></td><td>krunkit → mbox daemon</td><td class="via">socketpair, fd 3</td><td class="nest"><i class="bar w2"></i>packets in stream</td><td>qemu framing. The daemon owns this socket for the VM's lifetime, so the sandbox side can reconnect.</td></tr>
+        <tr class="t"><td class="n"><span>3</span></td><td>daemon → podman's gvproxy</td><td class="via">TCP 127.0.0.1</td><td class="nest"><i class="bar w2"></i>packets in stream</td><td>The far end of a connection the relay opened to <code>host.openshell.internal</code>. podman's gvproxy dialed the daemon's port on host loopback for it.</td></tr>
+        <tr class="t"><td class="n"><span>4</span></td><td>podman's gvproxy → podman's krunkit</td><td class="via">unixgram</td><td class="nest"><i class="bar w3"></i>packets in stream in packets</td><td>gVisor turns the tunnel's TCP bytes into segments for podman machine, sent as vfkit-style datagrams.</td></tr>
+        <tr class="t"><td class="n"><span>5</span></td><td>podman's krunkit → podman machine kernel</td><td class="via">virtio-net</td><td class="nest"><i class="bar w3"></i>packets in stream in packets</td><td>Into the podman machine VM.</td></tr>
+        <tr class="t"><td class="n"><span>6</span></td><td>kernel → openshell-supervisor</td><td class="via">TCP socket</td><td class="nest"><i class="bar w2"></i>packets in stream</td><td>The supervisor owns the real socket. It runs in podman machine's network namespace, outside the sandbox.</td></tr>
+        <tr class="t"><td class="n"><span>7</span></td><td>supervisor → openshell-sandbox</td><td class="via">control.sock</td><td class="nest"><i class="bar w2"></i>packets in stream</td><td>Crosses into the sandbox container over a unix socket on a shared volume. Not verified whether the bytes are copied here or the socket fd is handed over. If it's handed over, the supervisor drops out of the data path.</td></tr>
+        <tr class="t"><td class="n"><span>8</span></td><td>openshell-sandbox → mbox relay</td><td class="via">loopback TCP</td><td class="nest"><i class="bar w2"></i>packets in stream</td><td>The relay's <code>connect()</code> was redirected by seccomp to this 127.0.0.1 listener.</td></tr>
+        <tr class="t"><td class="n"><span>9</span></td><td>mbox relay → gvproxy</td><td class="via">unix socket</td><td class="nest"><i class="bar w2"></i>packets in stream</td><td>Splice onto gvproxy's <code>-listen-qemu</code> socket. Same framing all the way from hop 2.</td></tr>
+        <tr class="e"><td class="n"><span>10</span></td><td>gvproxy → openshell-sandbox</td><td class="via">loopback TCP</td><td class="nest"><i class="bar w0"></i>stream</td><td>gVisor ends the guest's TCP connection and dials the destination. seccomp redirects that to the loopback relay.</td></tr>
+        <tr class="e"><td class="n"><span>11</span></td><td>openshell-sandbox → supervisor</td><td class="via">control.sock</td><td class="nest"><i class="bar w0"></i>stream</td><td>Same open question as hop 7.</td></tr>
+        <tr class="e"><td class="n"><span>12</span></td><td>supervisor → podman machine kernel</td><td class="via">TCP socket</td><td class="nest"><i class="bar w0"></i>stream</td><td>Policy check for (gvproxy, destination), then the real dial. With <code>tls: skip</code>, the bytes pass through untouched.</td></tr>
+        <tr class="e"><td class="n"><span>13</span></td><td>podman machine kernel → podman's krunkit</td><td class="via">virtio-net</td><td class="nest"><i class="bar w1"></i>packets</td><td>Out of the podman machine VM.</td></tr>
+        <tr class="e"><td class="n"><span>14</span></td><td>podman's krunkit → podman's gvproxy</td><td class="via">unixgram</td><td class="nest"><i class="bar w1"></i>packets</td><td>gVisor ends this TCP connection too.</td></tr>
+        <tr class="e"><td class="n"><span>15</span></td><td>podman's gvproxy → macOS kernel</td><td class="via">TCP socket</td><td class="nest"><i class="bar w0"></i>stream</td><td>A normal host socket to the remote address.</td></tr>
+        <tr class="e"><td class="n"><span>16</span></td><td>en0 → remote host</td><td class="via">the network</td><td class="nest"><i class="bar w0"></i>stream</td><td></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <section class="prose">
+    <h2>What stands out</h2>
+    <ul>
+      <li><b>Most of the path is the price of enforcing policy inside podman machine.</b> Hops 3–14 exist because OpenShell's enforcer lives in podman machine. The packet goes in to be checked and comes back out to leave.</li>
+      <li><b>The mbox code is a small part.</b> mbox owns hops 2, 3 and 8–9: the daemon's netrelay and the in-sandbox relay. The rest belongs to podman and OpenShell.</li>
+      <li><b>The likely bottleneck is gVisor, not the relays.</b> The relays copy whole frames, which costs little; the step 2 netrelay ran at ~230 MB/s. Three gVisor stacks, two of them in podman's shared gvproxy, are where CPU goes. The spike measured ~30 MiB/s end to end, but with vfkit and a Python relay.</li>
+      <li><b>Every sandbox VM shares podman's gvproxy and krunkit</b> with all other podman traffic, in both directions.</li>
+    </ul>
+  </section>
+
+  <section class="prose">
+    <h2>Linux, for comparison</h2>
+    <p>Same design, with qemu instead of krunkit and rootless podman running directly on the host. With no podman machine, the sandbox and supervisor containers share the host's kernel, and hops 3–7 and 12–15 of the macOS path become one loopback connection and one ordinary socket.</p>
+  </section>
+
+  <figure>
+    <div class="scroll">
+    <svg class="diagram" viewBox="0 0 1200 600" role="img" aria-label="On Linux, a packet from the attached VM goes through qemu and the mbox daemon, over host loopback to the OpenShell supervisor, through openshell-sandbox and the mbox relay to the in-sandbox gvproxy, then back out through openshell-sandbox and the supervisor to a normal host socket and the internet.">
+      <rect class="host" x="16" y="16" width="1068" height="560" rx="6"/>
+      <text class="t-zone" x="32" y="40">Linux host</text>
+      <text class="t-zone-sub" x="32" y="58">rootless podman, no VM between the host and the containers</text>
+
+      <!-- sandbox container -->
+      <rect class="ctr" x="580" y="56" width="464" height="232" rx="3"/>
+      <text class="t-zone" x="596" y="78">sandbox container</text>
+      <text class="t-zone-sub" x="724" y="78">network: none, seccomp on connect()</text>
+
+      <rect class="proc" x="600" y="96" width="150" height="60" rx="4"/>
+      <text class="t-title" x="675" y="122" text-anchor="middle">gvproxy</text>
+      <text class="t-sub" x="675" y="140" text-anchor="middle">attached VM's, gVisor stack</text>
+
+      <rect class="proc" x="600" y="208" width="150" height="60" rx="4"/>
+      <text class="t-title" x="675" y="234" text-anchor="middle">mbox relay</text>
+      <text class="t-sub" x="675" y="252" text-anchor="middle">in-sandbox client</text>
+
+      <rect class="proc" x="880" y="96" width="148" height="172" rx="4"/>
+      <text class="t-title" x="954" y="160" text-anchor="middle">openshell-sandbox</text>
+      <text class="t-sub" x="954" y="178" text-anchor="middle">PID 1</text>
+      <text class="t-sub" x="954" y="194" text-anchor="middle">127.0.0.1 relay</text>
+      <text class="t-sub" x="954" y="210" text-anchor="middle">policy DNS</text>
+
+      <!-- supervisor container -->
+      <rect class="ctr" x="580" y="312" width="464" height="96" rx="3"/>
+      <text class="t-zone" x="596" y="334">supervisor container</text>
+      <text class="t-zone-sub" x="596" y="350">host netns (network=host)</text>
+      <rect class="proc" x="880" y="340" width="148" height="52" rx="4"/>
+      <text class="t-title" x="954" y="364" text-anchor="middle">openshell-supervisor</text>
+      <text class="t-sub" x="954" y="380" text-anchor="middle">policy check, dials</text>
+
+      <!-- Linux kernel -->
+      <rect class="kern" x="36" y="500" width="1028" height="50"/>
+      <text class="t-title" x="52" y="522">Linux kernel</text>
+      <text class="t-sub" x="52" y="538">loopback, eth0</text>
+
+      <!-- Attached VM -->
+      <rect class="vm" x="36" y="330" width="156" height="148" rx="4"/>
+      <text class="t-zone" x="48" y="352">attached VM</text>
+      <rect class="kern" x="52" y="374" width="120" height="60"/>
+      <text class="t-title" x="112" y="400" text-anchor="middle">guest kernel</text>
+      <text class="t-sub" x="112" y="418" text-anchor="middle">virtio-net</text>
+
+      <rect class="proc" x="232" y="374" width="112" height="60" rx="4"/>
+      <text class="t-title" x="288" y="400" text-anchor="middle">qemu</text>
+      <text class="t-sub" x="288" y="418" text-anchor="middle">-netdev stream</text>
+
+      <rect class="proc" x="400" y="374" width="132" height="60" rx="4"/>
+      <text class="t-title" x="466" y="400" text-anchor="middle">mbox daemon</text>
+      <text class="t-sub" x="466" y="418" text-anchor="middle">netrelay</text>
+
+      <rect class="net" x="1108" y="515" width="80" height="44" rx="22"/>
+      <text class="t-title" x="1148" y="542" text-anchor="middle">Internet</text>
+
+      <!-- Tunnel -->
+      <line class="lane-t w1" x1="172" y1="404" x2="221" y2="404" marker-end="url(#ah-t)"/>
+      <line class="lane-t w2" x1="344" y1="404" x2="389" y2="404" marker-end="url(#ah-t)"/>
+      <polyline class="lane-t w2" points="466,434 466,522 930,522 930,403" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="700" y="516" text-anchor="middle">TCP 127.0.0.1</text>
+      <line class="lane-t w2" x1="930" y1="340" x2="930" y2="279" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="918" y="306" text-anchor="end">control.sock</text>
+      <line class="lane-t w2" x1="880" y1="238" x2="761" y2="238" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="815" y="226" text-anchor="middle">loopback TCP</text>
+      <line class="lane-t w2" x1="675" y1="208" x2="675" y2="167" marker-end="url(#ah-t)"/>
+      <text class="t-lbl" x="690" y="186">unix socket</text>
+
+      <!-- Egress -->
+      <line class="lane-e w0" x1="750" y1="118" x2="869" y2="118" marker-end="url(#ah-e)"/>
+      <text class="t-lbl" x="815" y="107" text-anchor="middle">loopback TCP</text>
+      <line class="lane-e w0" x1="1000" y1="268" x2="1000" y2="329" marker-end="url(#ah-e)"/>
+      <polyline class="lane-e w0" points="1000,392 1000,537 1097,537" marker-end="url(#ah-e)"/>
+
+      <!-- Badges -->
+      <g class="badge-t"><circle cx="202" cy="404" r="9"/><text x="202" y="407.5">1</text></g>
+      <g class="badge-t"><circle cx="372" cy="404" r="9"/><text x="372" y="407.5">2</text></g>
+      <g class="badge-t"><circle cx="466" cy="470" r="9"/><text x="466" y="473.5">3</text></g>
+      <g class="badge-t"><circle cx="930" cy="306" r="9"/><text x="930" y="309.5">4</text></g>
+      <g class="badge-t"><circle cx="850" cy="238" r="9"/><text x="850" y="241.5">5</text></g>
+      <g class="badge-t"><circle cx="675" cy="184" r="9"/><text x="675" y="187.5">6</text></g>
+      <g class="badge-e"><circle cx="780" cy="118" r="9"/><text x="780" y="121.5">7</text></g>
+      <g class="badge-e"><circle cx="1000" cy="306" r="9"/><text x="1000" y="309.5">8</text></g>
+      <g class="badge-e"><circle cx="1000" cy="460" r="9"/><text x="1000" y="463.5">9</text></g>
+      <g class="badge-e"><circle cx="1074" cy="537" r="9"/><text x="1074" y="540.5">10</text></g>
+    </svg>
+    </div>
+    <figcaption>The same design on Linux. The tunnel reaches the supervisor over host loopback (hop 3), and the egress dial is a normal host socket (hop 9). Nesting never goes deeper than packets in a stream. Hop numbers here are separate from the macOS diagram's.</figcaption>
+  </figure>
+
+  <section class="facts" aria-label="Linux tally">
+    <div class="fact"><b>8</b><span>passes through a userspace process, against 12 on macOS. openshell-sandbox and the supervisor are still passed twice.</span></div>
+    <div class="fact"><b>1</b><span>gVisor network stack, the sandbox's gvproxy. macOS has 3.</span></div>
+    <div class="fact"><b>3</b><span>TCP connections in series for egress: guest→gvproxy, gvproxy→loopback relay, and the supervisor's socket to the remote host. macOS has 4.</span></div>
+    <div class="fact"><b>1</b><span>VM boundary crossing: out of the attached VM.</span></div>
+  </section>
+
+  <section class="prose">
+    <p>The sandbox has <code>network: none</code>, and on macOS the supervisor runs with <code>network=host</code>, so pasta is not needed.</p>
+  </section>
+
+  <section class="prose">
+    <h2>Simpler shapes</h2>
+    <div class="opts">
+      <div class="opt">
+        <h3>gvproxy dials the daemon itself</h3>
+        <p>A small gvproxy patch adds a connect mode alongside <code>-listen-qemu</code>. That removes the mbox relay process (hops 8–9 become one hop).</p>
+        <p class="cost">Cost: the gvproxy binary needs the daemon's endpoint in policy, so the guest could reach the daemon port too (it's still guarded by the token). It also means carrying a gvproxy fork. Small win.</p>
+      </div>
+      <div class="opt">
+        <h3>Host-side gvproxy with mapped egress</h3>
+        <p>The design doc's fallback. The path becomes guest → krunkit → daemon → gvproxy → internet, 4 hops.</p>
+        <p class="cost">Cost: a second policy system and proxy settings in the guest. It was rejected for that reason, not for speed.</p>
+      </div>
+      <div class="opt">
+        <h3>Run the VM inside podman machine</h3>
+        <p>podman's krunkit already runs with <code>--nested</code>. A VM process inside podman machine could pass frames to the sandbox's gvproxy over a socket on a volume, which removes the tunnel's trip through podman's gvproxy and krunkit (hops 3–7). Egress keeps its trip out.</p>
+        <p class="cost">Cost: nested-virtualization overhead (Apple M3 or later, macOS 15 or later), and VM management splits across two machines. This is roughly the Linux shape, though.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="prose">
+    <h2>If it turns out too slow</h2>
+    <ul>
+      <li><b>Measure the two lanes separately first.</b> Run iperf3 from the guest to a server on the sandbox's loopback (gvproxy maps <code>192.168.200.254</code> to <code>127.0.0.1</code>). That exercises the tunnel and the sandbox's gvproxy without the egress lane.</li>
+      <li><b>Raise the MTU on the sandbox's gvproxy</b> through its config, which DHCP passes to the guest. Bigger frames mean fewer frames through every hop and fewer trips through gVisor per byte. podman's gvproxy runs at <code>-mtu 1500</code>, but that only affects the tunnel's TCP segments, not the size of guest frames.</li>
+      <li><b>Batch frames in the relays</b> (several frames per write), so that small-packet bursts don't cost one syscall per frame on hops 2–3 and 8–9.</li>
+      <li><b>Settle the control.sock question</b> (hops 7 and 11). If OpenShell copies there, two more copies come from its code, and that's worth raising upstream.</li>
+    </ul>
+  </section>
+</main>
+
+</html>
