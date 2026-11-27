@@ -9,7 +9,9 @@
 //!
 //! in `~/.ssh/config`, `ssh <slug>.mbox.test` reaches the VM through the
 //! daemon (which reaches it through the VM's gvproxy); a stopped VM is
-//! started first.
+//! started first. In a sandbox, the same works for the sandbox's VMs.
+//! (The host can't connect to a sandbox's VMs: once their network is the
+//! sandbox's gvproxy, the host has no path to them.)
 
 use std::io::{self, BufRead, Read, Write};
 use std::net::Shutdown;
@@ -23,14 +25,17 @@ use crate::paths::Dirs;
 /// Domain for VM hostnames: `<slug>.mbox.test`.
 pub const DOMAIN: &str = "mbox.test";
 
-/// The VM name from a hostname: `<slug>.mbox.test`, or a bare `<slug>`.
+/// The VM name from a hostname: `<name>.mbox.test`, or a bare `<name>`.
 pub fn slug_from_host(host: &str) -> Result<String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    match host.split_once('.') {
-        None => Ok(host),
-        Some((slug, DOMAIN)) => Ok(slug.to_string()),
-        Some(_) => bail!("'{host}' is not a VM hostname (expected <name>.{DOMAIN})"),
+    let name = host
+        .strip_suffix(DOMAIN)
+        .and_then(|h| h.strip_suffix('.'))
+        .unwrap_or(&host);
+    if super::validate_slug(name).is_err() {
+        bail!("'{host}' is not a VM hostname (expected <name>.{DOMAIN})");
     }
+    Ok(name.to_string())
 }
 
 pub fn ssh_proxy(dirs: &Dirs, host: &str, port: u16) -> Result<()> {
@@ -78,6 +83,7 @@ mod tests {
         assert_eq!(slug_from_host("my-test").unwrap(), "my-test");
         assert!(slug_from_host("my-test.example.com").is_err());
         assert!(slug_from_host("a.b.mbox.test").is_err());
+        assert!(slug_from_host("mbox.test").is_err());
     }
 
     #[test]

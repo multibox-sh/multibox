@@ -1,6 +1,11 @@
 //! Talking to the daemon, starting it if it isn't running.
+//!
+//! In a sandbox, [`registry::ADDR_ENV`] and [`registry::TOKEN_ENV`] are
+//! set, and the client connects to the daemon on the host over TCP with
+//! the token instead.
 
 use std::io::{BufReader, ErrorKind};
+use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -8,9 +13,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 
+use super::conn::Conn;
 use super::protocol::{
-    Envelope, PROTOCOL_VERSION, Reply, Request, build_id, read_line, write_line,
+    Envelope, PROTOCOL_VERSION, Reply, Request, build_id, read_line, write_line, write_token,
 };
+use super::registry;
 use crate::exec::command;
 use crate::paths::Dirs;
 use crate::vm::process;
@@ -28,8 +35,38 @@ pub fn log_file(dirs: &Dirs) -> PathBuf {
     dirs.data.join(LOG)
 }
 
+/// The daemon's address and a token, when running in a sandbox.
+fn remote() -> Result<Option<(String, String)>> {
+    let get = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+    match (get(registry::ADDR_ENV), get(registry::TOKEN_ENV)) {
+        (Some(addr), Some(token)) => Ok(Some((addr, token))),
+        (None, None) => Ok(None),
+        _ => bail!(
+            "Set both {} and {}, or neither",
+            registry::ADDR_ENV,
+            registry::TOKEN_ENV
+        ),
+    }
+}
+
+fn connect_remote(addr: &str, token: &str) -> Result<Conn> {
+    let stream = TcpStream::connect(addr)
+        .with_context(|| format!("Can't connect to the mbox daemon at {addr}"))?;
+    stream.set_nodelay(true)?;
+    let mut conn = Conn::Tcp(stream);
+    write_token(&mut conn, token)?;
+    Ok(conn)
+}
+
 /// A connection to the daemon, or None if it isn't running.
-fn try_connect(dirs: &Dirs) -> Result<Option<UnixStream>> {
+fn try_connect(dirs: &Dirs) -> Result<Option<Conn>> {
+    if let Some((addr, token)) = remote()? {
+        return connect_remote(&addr, &token).map(Some);
+    }
+    Ok(try_connect_local(dirs)?.map(Conn::Unix))
+}
+
+fn try_connect_local(dirs: &Dirs) -> Result<Option<UnixStream>> {
     let path = socket(dirs);
     match UnixStream::connect(&path) {
         Ok(stream) => Ok(Some(stream)),
@@ -41,9 +78,9 @@ fn try_connect(dirs: &Dirs) -> Result<Option<UnixStream>> {
 }
 
 /// A connection to the daemon, starting it in the background if needed.
-fn connect(dirs: &Dirs) -> Result<UnixStream> {
-    if let Some(stream) = try_connect(dirs)? {
-        return Ok(stream);
+fn connect(dirs: &Dirs) -> Result<Conn> {
+    if let Some(conn) = try_connect(dirs)? {
+        return Ok(conn);
     }
     let exe = std::env::current_exe().context("Can't find the mbox executable")?;
     let log = log_file(dirs);
@@ -53,8 +90,8 @@ fn connect(dirs: &Dirs) -> Result<UnixStream> {
     let deadline = Instant::now() + START_TIMEOUT;
     let mut exited_at = None;
     loop {
-        if let Some(stream) = try_connect(dirs)? {
-            return Ok(stream);
+        if let Some(stream) = try_connect_local(dirs)? {
+            return Ok(Conn::Unix(stream));
         }
         // If it exited, another daemon may have just won the race to
         // start; give that one a moment.
@@ -71,10 +108,7 @@ fn connect(dirs: &Dirs) -> Result<UnixStream> {
 
 /// Send `request` and read replies up to the final one, printing progress
 /// messages. Returns the result and the reader (positioned after it).
-fn exchange(
-    stream: UnixStream,
-    request: Request,
-) -> Result<(serde_json::Value, BufReader<UnixStream>)> {
+fn exchange(stream: Conn, request: Request) -> Result<(serde_json::Value, BufReader<Conn>)> {
     let mut writer = stream.try_clone()?;
     write_line(
         &mut writer,
@@ -101,6 +135,11 @@ pub fn request<T: DeserializeOwned>(dirs: &Dirs, request: Request) -> Result<T> 
     Ok(serde_json::from_value(value)?)
 }
 
+/// Whether requests go to a daemon on the host from a sandbox.
+pub fn is_remote() -> bool {
+    remote().is_ok_and(|r| r.is_some())
+}
+
 /// Make a request if the daemon is running; None if it isn't.
 pub fn try_request<T: DeserializeOwned>(dirs: &Dirs, request: Request) -> Result<Option<T>> {
     let Some(stream) = try_connect(dirs)? else {
@@ -112,7 +151,7 @@ pub fn try_request<T: DeserializeOwned>(dirs: &Dirs, request: Request) -> Result
 
 /// Make a request whose connection becomes a stream (see
 /// [`Request::Connect`]). The reader may already hold some of the stream.
-pub fn stream(dirs: &Dirs, request: Request) -> Result<BufReader<UnixStream>> {
+pub fn stream(dirs: &Dirs, request: Request) -> Result<BufReader<Conn>> {
     let (_, reader) = exchange(connect(dirs)?, request)?;
     Ok(reader)
 }

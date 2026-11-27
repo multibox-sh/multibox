@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -15,12 +16,12 @@ use anyhow::{Context, Result, bail};
 use rustix::process::Pid;
 
 use super::{
-    Backend, ISO, VmRecord, cloudinit, machine, random_mac, record, records, ssh_proxy,
-    validate_slug, write_record,
+    Backend, ISO, MEMORY_MIB, Owner, VmRecord, cloudinit, find_record, machine, random_mac,
+    records, ssh_proxy, validate_key, validate_slug, write_record,
 };
 use crate::config::Config;
-use crate::daemon::log;
 use crate::daemon::protocol::{Created, VmInfo};
+use crate::daemon::{log, registry};
 use crate::paths::{Dirs, now};
 use crate::vmimage;
 
@@ -35,6 +36,8 @@ const POLL: Duration = Duration::from_secs(1);
 struct RunningVm {
     pid: u32,
     stopper: machine::Stopper,
+    /// The owning sandbox's id, for its memory quota.
+    owner_id: Option<String>,
     exited: Mutex<bool>,
     cond: Condvar,
 }
@@ -56,10 +59,88 @@ impl RunningVm {
     }
 }
 
+/// Who is asking: the host user (any VM, by key), or a sandbox (only its
+/// own VMs, by their names within the sandbox).
+#[derive(Clone, Debug)]
+pub enum Scope {
+    Host,
+    Sandbox(registry::Sandbox),
+}
+
+impl Scope {
+    /// The key (directory name) of the VM the caller calls `name`.
+    fn key(&self, name: &str) -> Result<String> {
+        match self {
+            Scope::Host => {
+                validate_key(name)?;
+                Ok(name.into())
+            }
+            Scope::Sandbox(sandbox) => {
+                validate_slug(name)?;
+                let key = format!("{name}.{}", sandbox.name);
+                validate_key(&key)?;
+                Ok(key)
+            }
+        }
+    }
+
+    fn owns(&self, rec: &VmRecord) -> bool {
+        match self {
+            Scope::Host => true,
+            Scope::Sandbox(sandbox) => rec
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.sandbox_id == sandbox.id),
+        }
+    }
+
+    /// What the caller calls the VM.
+    fn name<'a>(&self, rec: &'a VmRecord) -> &'a str {
+        match self {
+            Scope::Host => &rec.slug,
+            Scope::Sandbox(_) => rec.slug.split_once('.').map_or(&rec.slug, |(n, _)| n),
+        }
+    }
+}
+
+/// Per-sandbox limits, from `sandbox_vms.*` in multibox.toml.
+#[derive(Debug, PartialEq, Eq)]
+struct Limits {
+    count: u64,
+    memory_mib: u64,
+    disk_gib: u64,
+}
+
+impl Limits {
+    fn load(config: &Config) -> Result<Limits> {
+        Ok(Limits {
+            count: config.get_u64("sandbox_vms.max_count", 3)?,
+            memory_mib: config.get_u64("sandbox_vms.max_memory_mib", 8192)?,
+            disk_gib: config.get_u64("sandbox_vms.max_disk_gib", 60)?,
+        })
+    }
+}
+
+/// Disk space allocated to the files in a VM's directory. (Blocks shared
+/// with an image through an APFS clone are counted too.)
+fn disk_usage(dir: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.blocks() * 512)
+        .sum()
+}
+
 pub struct Manager {
     dirs: Dirs,
     ops: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     running: Mutex<HashMap<String, Arc<RunningVm>>>,
+    /// Held while checking a sandbox's quota and acting on it, so that
+    /// concurrent creates or starts can't both fit under it.
+    quota: Mutex<()>,
     shutting_down: AtomicBool,
 }
 
@@ -69,8 +150,13 @@ impl Manager {
             dirs,
             ops: Mutex::default(),
             running: Mutex::default(),
+            quota: Mutex::default(),
             shutting_down: AtomicBool::new(false),
         })
+    }
+
+    pub fn dirs(&self) -> &Dirs {
+        &self.dirs
     }
 
     /// The lock serializing operations on VM `slug`.
@@ -93,6 +179,14 @@ impl Manager {
         names
     }
 
+    /// The record of the VM the caller calls `name`, if it's theirs.
+    fn resolve(&self, scope: &Scope, name: &str) -> Result<VmRecord> {
+        match find_record(&self.dirs, &scope.key(name)?)? {
+            Some(rec) if scope.owns(&rec) => Ok(rec),
+            _ => bail!("No VM '{name}'"),
+        }
+    }
+
     /// Stop VMs left running by an earlier daemon that crashed.
     pub fn stop_orphans(&self) -> Result<()> {
         let recs = records(&self.dirs)?;
@@ -104,15 +198,19 @@ impl Manager {
         Ok(())
     }
 
-    pub fn list(&self) -> Result<Vec<VmInfo>> {
+    pub fn list(&self, scope: &Scope) -> Result<Vec<VmInfo>> {
         Ok(records(&self.dirs)?
             .into_iter()
+            .filter(|rec| scope.owns(rec))
             .map(|rec| {
                 let running = self.running(&rec.slug).is_some();
+                let name = scope.name(&rec).to_string();
+                // The host can't connect to a sandbox's VMs.
+                let reachable = running && !(matches!(scope, Scope::Host) && rec.owner.is_some());
                 VmInfo {
-                    address: running.then(|| format!("{}.{}", rec.slug, ssh_proxy::DOMAIN)),
+                    address: reachable.then(|| format!("{name}.{}", ssh_proxy::DOMAIN)),
                     state: if running { "running" } else { "stopped" }.into(),
-                    slug: rec.slug,
+                    slug: name,
                 }
             })
             .collect())
@@ -120,18 +218,32 @@ impl Manager {
 
     pub fn create(
         self: &Arc<Self>,
+        scope: &Scope,
         image_name: &str,
-        slug: &str,
+        name: &str,
         ssh_key: &str,
         say: Say,
     ) -> Result<Created> {
-        validate_slug(slug)?;
+        // Host VMs can't have keys that look like a sandbox's VM.
+        validate_slug(name)?;
+        let slug = &scope.key(name)?;
         let lock = self.op_lock(slug);
         let _guard = lock.lock().unwrap();
         let dirs = &self.dirs;
         let dir = dirs.vm(slug);
         if dir.exists() {
-            bail!("VM '{slug}' already exists");
+            match (scope, find_record(dirs, slug)) {
+                (Scope::Sandbox(_), Ok(Some(rec))) if scope.owns(&rec) => {
+                    bail!("VM '{name}' already exists")
+                }
+                // Left by an earlier sandbox with the same name (or by a
+                // create that failed early).
+                (Scope::Sandbox(_), _) => {
+                    log!("{slug}: deleting a VM left from an earlier sandbox");
+                    self.delete_locked(slug)?;
+                }
+                (Scope::Host, _) => bail!("VM '{name}' already exists"),
+            }
         }
         let config = Config::load(dirs)?;
         let image_config = config
@@ -153,36 +265,101 @@ impl Manager {
         let backend = Backend::for_new_vm(&config)?;
         backend.check_prerequisites()?;
 
+        let owner = match scope {
+            Scope::Host => None,
+            Scope::Sandbox(sandbox) => Some(Owner {
+                sandbox_id: sandbox.id.clone(),
+                sandbox_name: sandbox.name.clone(),
+            }),
+        };
         let rec = VmRecord {
-            slug: slug.into(),
+            slug: slug.clone(),
             image_name: image_name.into(),
             image,
             backend,
             mac: Some(random_mac()?),
             created: now(),
             provisioned: false,
+            owner,
         };
-        fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
-        write_record(dirs, &rec)?;
+        {
+            // The new record counts towards the quota from here on.
+            let _quota = self.quota.lock().unwrap();
+            if let Some(owner) = &rec.owner {
+                self.check_create_quota(&config, owner)?;
+            }
+            fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
+            write_record(dirs, &rec)?;
+        }
 
         say("Creating disk...");
         let result = cloudinit::make_iso(
             &dir.join(ISO),
-            &cloudinit::meta_data(slug),
-            &cloudinit::user_data(slug, ssh_key, Some(&rhel)),
+            &cloudinit::meta_data(name),
+            &cloudinit::user_data(name, ssh_key, Some(&rhel)),
         )
         .and_then(|()| backend.create_disk(dirs, &rec, say))
         .and_then(|()| self.launch(&rec, say));
         if let Err(e) = result {
-            bail!("{e:#}\nClean up with: mbox vm delete {slug}");
+            bail!("{e:#}\nClean up with: mbox vm delete {name}");
         }
 
         say(&format!(
-            "VM '{slug}' is booting; cloud-init may take a minute to finish."
+            "VM '{name}' is booting; cloud-init may take a minute to finish."
         ));
         Ok(Created {
-            hostname: format!("{slug}.{}", ssh_proxy::DOMAIN),
+            hostname: format!("{name}.{}", ssh_proxy::DOMAIN),
         })
+    }
+
+    /// Check that `owner` may create another VM; the caller holds the quota lock.
+    fn check_create_quota(&self, config: &Config, owner: &Owner) -> Result<()> {
+        let limits = Limits::load(config)?;
+        let owned: Vec<VmRecord> = records(&self.dirs)?
+            .into_iter()
+            .filter(|r| {
+                r.owner
+                    .as_ref()
+                    .is_some_and(|o| o.sandbox_id == owner.sandbox_id)
+            })
+            .collect();
+        if owned.len() as u64 >= limits.count {
+            bail!(
+                "This sandbox already has {} VMs, its limit (sandbox_vms.max_count)",
+                owned.len()
+            );
+        }
+        let used: u64 = owned.iter().map(|r| disk_usage(&r.dir(&self.dirs))).sum();
+        if used >= limits.disk_gib << 30 {
+            bail!(
+                "This sandbox's VMs use {:.1} GiB of disk, over its limit of {} GiB \
+                 (sandbox_vms.max_disk_gib); delete a VM first",
+                used as f64 / (1u64 << 30) as f64,
+                limits.disk_gib
+            );
+        }
+        Ok(())
+    }
+
+    /// Check that `owner` may start another VM; the caller holds the quota lock.
+    fn check_start_quota(&self, owner: &Owner) -> Result<()> {
+        let limits = Limits::load(&Config::load(&self.dirs)?)?;
+        let running = self
+            .running
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|vm| vm.owner_id.as_deref() == Some(&owner.sandbox_id))
+            .count() as u64;
+        if (running + 1) * MEMORY_MIB > limits.memory_mib {
+            bail!(
+                "Starting another VM would take this sandbox over its memory limit of \
+                 {} MiB (sandbox_vms.max_memory_mib); {running} VMs of {MEMORY_MIB} MiB \
+                 are running",
+                limits.memory_mib
+            );
+        }
+        Ok(())
     }
 
     /// Start the VM; the caller holds its op lock.
@@ -190,25 +367,30 @@ impl Manager {
         if self.shutting_down.load(Ordering::SeqCst) {
             bail!("The daemon is shutting down");
         }
-        let machine::Launched {
-            mut child,
-            relay,
-            stopper,
-        } = machine::launch(&self.dirs, rec)?;
-        let vm = Arc::new(RunningVm {
-            pid: child.id(),
-            stopper,
-            exited: Mutex::new(false),
-            cond: Condvar::new(),
-        });
-        self.running
-            .lock()
-            .unwrap()
-            .insert(rec.slug.clone(), vm.clone());
-        say(&format!(
-            "Started VM '{}' ({} pid {})",
-            rec.slug, rec.backend, vm.pid
-        ));
+        let (mut child, relay, vm) = {
+            let _quota = rec.owner.as_ref().map(|_| self.quota.lock().unwrap());
+            if let Some(owner) = &rec.owner {
+                self.check_start_quota(owner)?;
+            }
+            let machine::Launched {
+                child,
+                relay,
+                stopper,
+            } = machine::launch(&self.dirs, rec)?;
+            let vm = Arc::new(RunningVm {
+                pid: child.id(),
+                stopper,
+                owner_id: rec.owner.as_ref().map(|o| o.sandbox_id.clone()),
+                exited: Mutex::new(false),
+                cond: Condvar::new(),
+            });
+            self.running
+                .lock()
+                .unwrap()
+                .insert(rec.slug.clone(), vm.clone());
+            (child, relay, vm)
+        };
+        say(&format!("Started VM ({} pid {})", rec.backend, vm.pid));
 
         let mgr = self.clone();
         let rec = rec.clone();
@@ -233,18 +415,18 @@ impl Manager {
         Ok(())
     }
 
-    pub fn start(self: &Arc<Self>, slug: &str, say: Say) -> Result<()> {
-        let rec = record(&self.dirs, slug)?;
-        let lock = self.op_lock(slug);
+    pub fn start(self: &Arc<Self>, scope: &Scope, name: &str, say: Say) -> Result<()> {
+        let rec = self.resolve(scope, name)?;
+        let lock = self.op_lock(&rec.slug);
         let _guard = lock.lock().unwrap();
-        self.start_locked(&rec, say)
+        self.start_locked(&rec, name, say)
     }
 
-    fn start_locked(self: &Arc<Self>, rec: &VmRecord, say: Say) -> Result<()> {
+    fn start_locked(self: &Arc<Self>, rec: &VmRecord, name: &str, say: Say) -> Result<()> {
         if let Some(vm) = self.running(&rec.slug) {
             say(&format!(
-                "VM '{}' is already running ({} pid {})",
-                rec.slug, rec.backend, vm.pid
+                "VM '{name}' is already running ({} pid {})",
+                rec.backend, vm.pid
             ));
             return Ok(());
         }
@@ -252,75 +434,98 @@ impl Manager {
         self.launch(rec, say)
     }
 
-    pub fn stop(&self, slug: &str, say: Say) -> Result<()> {
-        record(&self.dirs, slug)?;
-        let lock = self.op_lock(slug);
+    pub fn stop(&self, scope: &Scope, name: &str, say: Say) -> Result<()> {
+        let rec = self.resolve(scope, name)?;
+        let lock = self.op_lock(&rec.slug);
         let _guard = lock.lock().unwrap();
-        self.stop_locked(slug, say);
+        self.stop_locked(&rec.slug, name, say);
         Ok(())
     }
 
-    fn stop_locked(&self, slug: &str, say: Say) {
+    fn stop_locked(&self, slug: &str, name: &str, say: Say) {
         match self.running(slug) {
             Some(vm) => {
-                say(&format!("Stopping VM '{slug}'..."));
+                say(&format!("Stopping VM '{name}'..."));
                 stop_vm(slug, &vm);
-                say(&format!("Stopped VM '{slug}'"));
+                say(&format!("Stopped VM '{name}'"));
             }
-            None => say(&format!("VM '{slug}' is not running")),
+            None => say(&format!("VM '{name}' is not running")),
         }
     }
 
-    pub fn restart(self: &Arc<Self>, slug: &str, say: Say) -> Result<()> {
-        let rec = record(&self.dirs, slug)?;
-        let lock = self.op_lock(slug);
+    pub fn restart(self: &Arc<Self>, scope: &Scope, name: &str, say: Say) -> Result<()> {
+        let rec = self.resolve(scope, name)?;
+        let lock = self.op_lock(&rec.slug);
         let _guard = lock.lock().unwrap();
-        self.stop_locked(slug, say);
-        self.start_locked(&rec, say)
+        self.stop_locked(&rec.slug, name, say);
+        self.start_locked(&rec, name, say)
     }
 
-    pub fn delete(&self, slug: &str, say: Say) -> Result<()> {
+    pub fn delete(&self, scope: &Scope, name: &str, say: Say) -> Result<()> {
+        let slug = &scope.key(name)?;
         let lock = self.op_lock(slug);
         let _guard = lock.lock().unwrap();
         let dir = self.dirs.vm(slug);
-        if !dir.exists() {
-            bail!("No VM '{slug}'");
+        let exists = match scope {
+            Scope::Host => dir.exists(),
+            Scope::Sandbox(_) => self.resolve(scope, name).is_ok(),
+        };
+        if !exists {
+            bail!("No VM '{name}'");
         }
-        // A directory without a record is left over from a create that
-        // failed before anything was started.
-        if dir.join(super::RECORD).exists() {
-            record(&self.dirs, slug)?;
-            if let Some(vm) = self.running(slug) {
-                say(&format!("Stopping VM '{slug}'..."));
-                stop_vm(slug, &vm);
-            }
+        if self.running(slug).is_some() {
+            say(&format!("Stopping VM '{name}'..."));
         }
+        self.delete_locked(slug)?;
+        say(&format!("Deleted VM '{name}'"));
+        Ok(())
+    }
+
+    /// Stop and delete VM `slug`; the caller holds its op lock. (A directory
+    /// without a record is left over from a create that failed before
+    /// anything was started.)
+    fn delete_locked(&self, slug: &str) -> Result<()> {
+        if let Some(vm) = self.running(slug) {
+            stop_vm(slug, &vm);
+        }
+        let dir = self.dirs.vm(slug);
         fs::remove_dir_all(&dir).with_context(|| format!("Can't remove {}", dir.display()))?;
         let _ = fs::remove_dir_all(self.dirs.runtime.join("vms").join(slug));
-        say(&format!("Deleted VM '{slug}'"));
         vmimage::prune(&self.dirs, &Config::load(&self.dirs)?)
     }
 
     /// A stream to `port` on the VM, starting the VM if needed.
-    pub fn connect(self: &Arc<Self>, slug: &str, port: u16, say: Say) -> Result<UnixStream> {
-        let rec = record(&self.dirs, slug)?;
+    pub fn connect(
+        self: &Arc<Self>,
+        scope: &Scope,
+        name: &str,
+        port: u16,
+        say: Say,
+    ) -> Result<UnixStream> {
+        let rec = self.resolve(scope, name)?;
+        if matches!(scope, Scope::Host) && rec.owner.is_some() {
+            // Once a sandbox's VMs are networked through the sandbox's
+            // gvproxy, the host has no path to them; don't offer one now.
+            bail!("VM '{name}' belongs to a sandbox; connect to it from inside the sandbox");
+        }
+        let slug = &rec.slug;
         {
             let lock = self.op_lock(slug);
             let _guard = lock.lock().unwrap();
             if self.running(slug).is_none() {
-                self.start_locked(&rec, say)?;
+                self.start_locked(&rec, name, say)?;
             }
         }
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         loop {
             if self.running(slug).is_none() {
-                bail!("VM '{slug}' stopped");
+                bail!("VM '{name}' stopped");
             }
             match machine::connect(&self.dirs, &rec, port)? {
                 Ok(stream) => return Ok(stream),
                 // Expected while the VM is booting.
                 Err(e) if Instant::now() >= deadline => {
-                    bail!("Can't connect to VM '{slug}': {e}")
+                    bail!("Can't connect to VM '{name}': {e}")
                 }
                 Err(_) => std::thread::sleep(POLL),
             }
@@ -366,5 +571,161 @@ fn stop_vm(slug: &str, vm: &RunningVm) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
         }
         vm.wait(Duration::from_secs(10));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::test_dirs;
+
+    fn sandbox(name: &str, id: &str) -> Scope {
+        Scope::Sandbox(registry::Sandbox {
+            name: name.into(),
+            id: id.into(),
+        })
+    }
+
+    fn rec(slug: &str, owner_id: Option<&str>) -> VmRecord {
+        VmRecord {
+            slug: slug.into(),
+            image_name: "img".into(),
+            image: vmimage::ImageFile {
+                sha256: "0".repeat(64),
+                file: "f.qcow2".into(),
+                format: "qcow2".into(),
+                version: "10.2".into(),
+                arch: "aarch64".into(),
+                imported: now(),
+            },
+            backend: Backend::Krunkit,
+            mac: None,
+            created: now(),
+            provisioned: false,
+            owner: owner_id.map(|id| Owner {
+                sandbox_id: id.into(),
+                sandbox_name: "mcp-a".into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn scopes() {
+        let host = Scope::Host;
+        let sbx = sandbox("mcp-a", "id-1");
+        assert_eq!(host.key("vm").unwrap(), "vm");
+        assert_eq!(host.key("vm.mcp-a").unwrap(), "vm.mcp-a");
+        assert_eq!(sbx.key("vm").unwrap(), "vm.mcp-a");
+        // A sandbox can't reach outside its own names.
+        assert!(sbx.key("vm.mcp-b").is_err());
+        assert!(sbx.key("../x").is_err());
+
+        let mine = rec("vm.mcp-a", Some("id-1"));
+        let stale = rec("vm.mcp-a", Some("id-0"));
+        let hosts = rec("vm", None);
+        assert!(sbx.owns(&mine));
+        assert!(!sbx.owns(&stale));
+        assert!(!sbx.owns(&hosts));
+        assert!(host.owns(&mine) && host.owns(&hosts));
+        assert_eq!(sbx.name(&mine), "vm");
+        assert_eq!(host.name(&mine), "vm.mcp-a");
+    }
+
+    #[test]
+    fn resolve_and_list() {
+        let (_tmp, dirs) = test_dirs();
+        for r in [
+            rec("vm.mcp-a", Some("id-1")),
+            rec("old.mcp-a", Some("id-0")),
+            rec("host-vm", None),
+        ] {
+            fs::create_dir_all(dirs.vm(&r.slug)).unwrap();
+            write_record(&dirs, &r).unwrap();
+        }
+        let mgr = Manager::new(dirs);
+        let sbx = sandbox("mcp-a", "id-1");
+        assert_eq!(mgr.resolve(&sbx, "vm").unwrap().slug, "vm.mcp-a");
+        assert!(mgr.resolve(&sbx, "old").is_err());
+        assert!(mgr.resolve(&sbx, "host-vm").is_err());
+        let names: Vec<String> = mgr
+            .list(&sbx)
+            .unwrap()
+            .into_iter()
+            .map(|v| v.slug)
+            .collect();
+        assert_eq!(names, ["vm"]);
+        assert_eq!(mgr.list(&Scope::Host).unwrap().len(), 3);
+        // The host can't connect to a sandbox's VM.
+        let err = mgr
+            .connect(&Scope::Host, "vm.mcp-a", 22, &|_| {})
+            .unwrap_err();
+        assert!(err.to_string().contains("belongs to a sandbox"), "{err}");
+        // Deleting from a sandbox only reaches its own VMs.
+        assert!(mgr.delete(&sbx, "old", &|_| {}).is_err());
+        assert!(mgr.dirs.vm("old.mcp-a").exists());
+    }
+
+    #[test]
+    fn limits() {
+        let (_tmp, dirs) = test_dirs();
+        let mut config = Config::load(&dirs).unwrap();
+        assert_eq!(
+            Limits::load(&config).unwrap(),
+            Limits {
+                count: 3,
+                memory_mib: 8192,
+                disk_gib: 60
+            }
+        );
+        config.set("sandbox_vms.max_count", "1").unwrap();
+        assert_eq!(Limits::load(&config).unwrap().count, 1);
+    }
+
+    #[test]
+    fn quota_memory() {
+        let (_tmp, dirs) = test_dirs();
+        let mgr = Manager::new(dirs);
+        let owner = Owner {
+            sandbox_id: "id-1".into(),
+            sandbox_name: "mcp-a".into(),
+        };
+        let fake = |id: &str| {
+            Arc::new(RunningVm {
+                pid: 0,
+                stopper: machine::Stopper::Krunkit { rest_port: 0 },
+                owner_id: Some(id.into()),
+                exited: Mutex::new(false),
+                cond: Condvar::new(),
+            })
+        };
+        // The default limit (8 GiB) fits two 4 GiB VMs.
+        mgr.running.lock().unwrap().insert("a".into(), fake("id-1"));
+        mgr.running.lock().unwrap().insert("b".into(), fake("id-2"));
+        assert!(mgr.check_start_quota(&owner).is_ok());
+        mgr.running.lock().unwrap().insert("c".into(), fake("id-1"));
+        assert!(mgr.check_start_quota(&owner).is_err());
+    }
+
+    #[test]
+    fn quota_count() {
+        let (_tmp, dirs) = test_dirs();
+        let mut config = Config::load(&dirs).unwrap();
+        config.set("sandbox_vms.max_count", "1").unwrap();
+        let mgr = Manager::new(dirs.clone());
+        let owner = Owner {
+            sandbox_id: "id-1".into(),
+            sandbox_name: "mcp-a".into(),
+        };
+        assert!(mgr.check_create_quota(&config, &owner).is_ok());
+        let r = rec("vm.mcp-a", Some("id-1"));
+        fs::create_dir_all(dirs.vm(&r.slug)).unwrap();
+        write_record(&dirs, &r).unwrap();
+        assert!(mgr.check_create_quota(&config, &owner).is_err());
+        // Other sandboxes' VMs don't count.
+        let other = Owner {
+            sandbox_id: "id-2".into(),
+            sandbox_name: "mcp-b".into(),
+        };
+        assert!(mgr.check_create_quota(&config, &other).is_ok());
     }
 }

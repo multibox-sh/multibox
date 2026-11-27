@@ -39,6 +39,8 @@ use crate::vmimage::{self, ImageFile};
 const RECORD: &str = "vm.json";
 const ISO: &str = "cloudinit.iso";
 const MAX_SLUG_LEN: usize = 63;
+/// Memory for each VM.
+pub const MEMORY_MIB: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -117,8 +119,19 @@ impl Backend {
     }
 }
 
+/// The sandbox a VM belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    /// The sandbox's OpenShell id. A VM whose sandbox's name has been
+    /// reused by a new sandbox (with a new id) is stale.
+    pub sandbox_id: String,
+    pub sandbox_name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmRecord {
+    /// The VM's key: its directory name. `<name>` for a host VM, or
+    /// `<name>.<sandbox name>` for a sandbox's VM.
     pub slug: String,
     pub image_name: String,
     /// The image file the VM was created from; its data is kept until
@@ -132,6 +145,8 @@ pub struct VmRecord {
     /// no longer needed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provisioned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
 }
 
 impl VmRecord {
@@ -151,6 +166,26 @@ fn validate_slug(slug: &str) -> Result<()> {
         bail!("VM names are limited to {MAX_SLUG_LEN} characters");
     }
     Ok(())
+}
+
+/// Validate a VM key: a VM name, or `<name>.<sandbox name>`. Keys are
+/// used in socket paths, so the whole key is limited to [`MAX_SLUG_LEN`].
+fn validate_key(key: &str) -> Result<()> {
+    match key.split_once('.') {
+        None => validate_slug(key),
+        Some((name, sandbox)) => {
+            validate_slug(name)?;
+            if !is_valid_slug(sandbox) {
+                bail!("Invalid VM name '{key}'");
+            }
+            if key.len() > MAX_SLUG_LEN {
+                bail!(
+                    "VM names are limited to {MAX_SLUG_LEN} characters, including the sandbox name"
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 /// All VMs, sorted by name. Unreadable records are reported and skipped.
@@ -174,8 +209,8 @@ pub fn records(dirs: &Dirs) -> Result<Vec<VmRecord>> {
     Ok(records)
 }
 
-fn record(dirs: &Dirs, slug: &str) -> Result<VmRecord> {
-    read_json(&dirs.vm(slug).join(RECORD))?.ok_or_else(|| anyhow!("No VM '{slug}'"))
+fn find_record(dirs: &Dirs, slug: &str) -> Result<Option<VmRecord>> {
+    read_json(&dirs.vm(slug).join(RECORD))
 }
 
 fn write_record(dirs: &Dirs, rec: &VmRecord) -> Result<()> {
@@ -250,6 +285,7 @@ pub(crate) mod tests {
             mac: None,
             created: now(),
             provisioned: false,
+            owner: None,
         };
         super::write_record(dirs, &rec).unwrap();
     }
@@ -260,6 +296,18 @@ pub(crate) mod tests {
         assert!(validate_slug("a.b").is_err());
         assert!(validate_slug("-a").is_err());
         assert!(validate_slug(&"a".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn keys() {
+        assert!(validate_key("rhel-test").is_ok());
+        assert!(validate_key("rhel-test.mcp-fix").is_ok());
+        assert!(validate_key("a.b.c").is_err());
+        assert!(validate_key(".b").is_err());
+        assert!(validate_key("a.").is_err());
+        assert!(validate_key("a.B").is_err());
+        assert!(validate_key(&format!("{}.mcp-fix", "a".repeat(55))).is_ok());
+        assert!(validate_key(&format!("{}.mcp-fix", "a".repeat(56))).is_err());
     }
 
     #[test]
@@ -288,7 +336,7 @@ pub(crate) mod tests {
             recs.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(),
             ["a", "b"]
         );
-        assert_eq!(record(&dirs, "a").unwrap(), recs[0]);
-        assert!(record(&dirs, "leftover").is_err());
+        assert_eq!(find_record(&dirs, "a").unwrap().unwrap(), recs[0]);
+        assert!(find_record(&dirs, "leftover").unwrap().is_none());
     }
 }

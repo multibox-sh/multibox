@@ -111,6 +111,7 @@ pub fn sandbox_create(args: &CreateArgs) -> Result<i32> {
 pub fn vm(cmd: &VmCommand) -> Result<i32> {
     let dirs = Dirs::from_env()?;
     match cmd {
+        VmCommand::List => crate::list::list_vms()?,
         VmCommand::Create { image, slug } => vm::create(&dirs, image, slug)?,
         VmCommand::Start { slug } => vm::start(&dirs, slug)?,
         VmCommand::Stop { slug } => vm::stop(&dirs, slug)?,

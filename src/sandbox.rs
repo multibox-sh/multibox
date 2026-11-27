@@ -8,10 +8,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::argv;
+use crate::config::Config;
+use crate::daemon::protocol::DEFAULT_PORT;
+use crate::daemon::registry;
 use crate::exec::{Argv, command, echo, find_exe, hold, run};
 use crate::image::{ENTRYPOINT, ensure_image};
 use crate::kitty::{Kitty, SHELL_VAR};
 use crate::openshell::{self, list_sandboxes};
+use crate::paths::Dirs;
 use crate::project::Spec;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -47,7 +51,19 @@ pub fn git_identity() -> Result<Identity> {
     })
 }
 
-pub fn create_argv(openshell: &Path, spec: &Spec, image: &str, id: &Identity) -> Result<Argv> {
+/// How the sandbox reaches the mbox daemon (to manage its VMs).
+pub struct DaemonAccess {
+    pub port: u16,
+    pub token: String,
+}
+
+pub fn create_argv(
+    openshell: &Path,
+    spec: &Spec,
+    image: &str,
+    id: &Identity,
+    daemon: &DaemonAccess,
+) -> Result<Argv> {
     let project = spec
         .project_info()
         .ok_or_else(|| anyhow!("Unknown project '{}'", spec.project))?;
@@ -60,6 +76,11 @@ pub fn create_argv(openshell: &Path, spec: &Spec, image: &str, id: &Identity) ->
         ("SBOX_CLIENT", client.as_str()),
         ("SBOX_REPO", project.repo),
         ("SBOX_TASK", spec.slug.as_str()),
+        (
+            registry::ADDR_ENV,
+            &format!("{}:{}", registry::SANDBOX_HOST, daemon.port),
+        ),
+        (registry::TOKEN_ENV, daemon.token.as_str()),
     ];
     let mut args = argv![
         openshell,
@@ -75,8 +96,23 @@ pub fn create_argv(openshell: &Path, spec: &Spec, image: &str, id: &Identity) ->
     for (k, v) in env {
         args.extend(argv!["--env", format!("{k}={v}")]);
     }
-    args.extend(argv!["--name", spec.name(), "--", ENTRYPOINT]);
+    args.extend(argv![
+        // The daemon token is only good for this sandbox's VMs, so it's
+        // fine for the sandbox to see it.
+        "--no-credential-warnings",
+        "--name",
+        spec.name(),
+        "--",
+        ENTRYPOINT
+    ]);
     Ok(args)
+}
+
+/// `args` with `secret` hidden, for showing.
+fn redact(args: &Argv, secret: &str) -> Argv {
+    args.iter()
+        .map(|a| a.to_string_lossy().replace(secret, "<token>").into())
+        .collect()
 }
 
 /// Wait for sandbox `name` to be Ready, then add a shell window to the kitty
@@ -132,8 +168,16 @@ pub fn create_sandbox(spec: &Spec, kitty_shell_window: bool) -> Result<i32> {
 
     let image = ensure_image(&spec.project)?;
     let identity = git_identity()?;
-    let args = create_argv(&openshell, spec, &image, &identity)?;
-    echo(&args);
+    let dirs = Dirs::from_env()?;
+    let port = u16::try_from(Config::load(&dirs)?.get_u64("daemon.port", DEFAULT_PORT.into())?)
+        .context("daemon.port is out of range")?;
+    // The registry is on disk, so the daemon needn't be running for this.
+    let daemon = DaemonAccess {
+        port,
+        token: registry::register(&dirs, &spec.name())?,
+    };
+    let args = create_argv(&openshell, spec, &image, &identity, &daemon)?;
+    echo(&redact(&args, &daemon.token));
 
     let Some((kitten, window_id)) = kitty else {
         let err = command(&args).exec();
@@ -169,11 +213,16 @@ mod tests {
             name: "A B".into(),
             email: "a@example.com".into(),
         };
+        let daemon = DaemonAccess {
+            port: 29348,
+            token: "secret".into(),
+        };
         let args = create_argv(
             Path::new("openshell"),
             &spec,
             "linux-mcp-server-openshell",
             &id,
+            &daemon,
         )
         .unwrap();
         assert_eq!(
@@ -184,7 +233,10 @@ mod tests {
              --env 'GIT_COMMITTER_NAME=A B' --env GIT_COMMITTER_EMAIL=a@example.com \
              --env SBOX_CLIENT=codex \
              --env SBOX_REPO=https://github.com/rhel-lightspeed/linux-mcp-server.git \
-             --env SBOX_TASK=fix --name mcp-fix -- /usr/local/bin/entrypoint.sh"
+             --env SBOX_TASK=fix --env MBOX_DAEMON_ADDR=host.openshell.internal:29348 \
+             --env MBOX_DAEMON_TOKEN=secret --no-credential-warnings \
+             --name mcp-fix -- /usr/local/bin/entrypoint.sh"
         );
+        assert!(!display(&redact(&args, "secret")).contains("secret"));
     }
 }

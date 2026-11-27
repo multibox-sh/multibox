@@ -20,7 +20,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 
 use super::machine::{NET_FD, SERIAL_LOG, Spec, Stopper, VmCommand};
-use super::{ISO, VmRecord};
+use super::{ISO, MEMORY_MIB, VmRecord};
 use crate::argv;
 use crate::exec::{echo, find_exe, run};
 use crate::paths::Dirs;
@@ -133,7 +133,7 @@ pub fn command(spec: &Spec) -> Result<VmCommand> {
         "-smp",
         "2",
         "-m",
-        "4096",
+        MEMORY_MIB.to_string(),
         // No default devices (serial, monitor, display...).
         "-nodefaults",
         "-display",

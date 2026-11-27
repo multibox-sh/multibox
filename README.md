@@ -166,6 +166,16 @@ stop` stops it (and the VMs), and `mbox daemon run` runs it in the
 foreground. After installing a new mbox, restart the daemon with `mbox
 daemon stop`; commands warn when the daemon is from a different build.
 
+Sandboxes can create and manage their own VMs (work in progress; their
+network isn't yet confined by the sandbox's policy). `mbox sandbox create`
+gives each sandbox a token, and the sandbox reaches the daemon on TCP port
+29348 (set `daemon.port` to change it). A sandbox's VMs appear on the host
+as `<vm>.<sandbox>` in `mbox list`, and can be stopped or deleted from the
+host, but only connected to from inside the sandbox. Each sandbox is limited to 3 VMs, 8 GiB of memory across its
+running VMs (each VM has 4 GiB) and 60 GiB of disk; change the limits with
+`sandbox_vms.max_count`, `sandbox_vms.max_memory_mib` and
+`sandbox_vms.max_disk_gib`.
+
 To connect to VMs by name, add this to `~/.ssh/config`:
 
 ```

@@ -1,8 +1,9 @@
 //! The mbox daemon: owns all VMs as its children.
 //!
 //! It listens on a unix socket in the runtime directory (whose 0700 mode is
-//! the access control) and serves one request per connection (see
-//! [`protocol`]), each on its own thread. When it exits, on SIGTERM, SIGINT
+//! the access control) for the host, and on a TCP port for sandboxes, which
+//! authenticate with their token (see [`registry`]). It serves one request
+//! per connection (see [`protocol`]), each on its own thread. When it exits, on SIGTERM, SIGINT
 //! or SIGHUP or a [`Request::Shutdown`], it stops all its VMs first. At
 //! startup it stops VMs left behind by a daemon that crashed.
 //!
@@ -10,14 +11,17 @@
 //! daemon run` runs it in the foreground.
 
 pub mod client;
+pub mod conn;
 pub mod protocol;
+pub mod registry;
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::net::Shutdown;
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use rustix::fs::{FlockOperation, flock};
@@ -25,11 +29,17 @@ use serde::Serialize;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+use crate::config::Config;
 use crate::paths::Dirs;
-use crate::vm::manager::Manager;
+use crate::vm::manager::{Manager, Scope};
+use conn::Conn;
 use protocol::{
-    Envelope, PROTOCOL_VERSION, Reply, Request, Status, build_id, read_line, write_line,
+    DEFAULT_PORT, Envelope, PROTOCOL_VERSION, Reply, Request, Status, build_id, read_line,
+    read_token, write_line,
 };
+
+/// How long a client has to send its token and request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Log a line to the daemon's stderr (its log file when started in the
 /// background).
@@ -64,10 +74,24 @@ pub fn run(dirs: Dirs) -> Result<()> {
         daemon_build(),
         std::process::id()
     );
+    let port = u16::try_from(Config::load(&dirs)?.get_u64("daemon.port", DEFAULT_PORT.into())?)
+        .context("daemon.port is out of range")?;
     let mgr = Manager::new(dirs);
     mgr.stop_orphans()?;
     let listener =
         UnixListener::bind(&sock).with_context(|| format!("Can't listen on {}", sock.display()))?;
+    // Bound to all addresses: sandboxes reach the host through podman's
+    // network, and the token is the access control (see the design doc).
+    // Without it, host VMs still work.
+    match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
+        Ok(tcp) => {
+            log!("Listening on port {port}");
+            let mgr = mgr.clone();
+            let sock = sock.clone();
+            std::thread::spawn(move || serve_tcp(tcp, mgr, sock));
+        }
+        Err(e) => log!("Can't listen on port {port}, so sandboxes can't use VMs: {e}"),
+    }
 
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
     {
@@ -88,7 +112,7 @@ pub fn run(dirs: Dirs) -> Result<()> {
                 let mgr = mgr.clone();
                 let sock = sock.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = handle(stream, &mgr, &sock) {
+                    if let Err(e) = handle_unix(stream, &mgr, &sock) {
                         log!("Connection failed: {e:#}");
                     }
                 });
@@ -98,6 +122,67 @@ pub fn run(dirs: Dirs) -> Result<()> {
     }
     drop(lock);
     Ok(())
+}
+
+fn serve_tcp(listener: TcpListener, mgr: Arc<Manager>, sock: PathBuf) {
+    for conn in listener.incoming() {
+        match conn {
+            Ok(stream) => {
+                let mgr = mgr.clone();
+                let sock = sock.clone();
+                std::thread::spawn(move || {
+                    let peer = stream
+                        .peer_addr()
+                        .map_or_else(|_| "?".into(), |a| a.to_string());
+                    if let Err(e) = handle_tcp(stream, &mgr, &sock) {
+                        log!("Connection from {peer} failed: {e:#}");
+                    }
+                });
+            }
+            Err(e) => log!("TCP accept failed: {e}"),
+        }
+    }
+}
+
+fn handle_unix(stream: UnixStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
+    let conn = Conn::Unix(stream);
+    let reader = BufReader::new(conn.try_clone()?);
+    handle(conn, reader, Scope::Host, mgr, sock)
+}
+
+/// A connection from a sandbox: check its token before anything else.
+fn handle_tcp(stream: TcpStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
+    stream.set_nodelay(true)?;
+    let conn = Conn::Tcp(stream);
+    conn.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+    let mut reader = BufReader::new(conn.try_clone()?);
+    let mut writer = conn.try_clone()?;
+    let refuse = |writer: &mut Conn, message: String| write_line(writer, &Reply::Error { message });
+    let token = read_token(&mut reader).map_err(|e| {
+        let timed_out = e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )
+        });
+        if timed_out {
+            anyhow!("timed out waiting for the token")
+        } else {
+            e
+        }
+    })?;
+    let sandbox = match registry::authenticate(mgr.dirs(), &token) {
+        Ok(Some(sandbox)) => sandbox,
+        Ok(None) => {
+            refuse(&mut writer, "Invalid token".into())?;
+            anyhow::bail!("invalid token");
+        }
+        Err(e) => {
+            log!("Authenticating a sandbox: {e:#}");
+            return refuse(&mut writer, format!("{e:#}"));
+        }
+    };
+    handle(conn, reader, Scope::Sandbox(sandbox), mgr, sock)
 }
 
 /// Stop all VMs, call `before_exit`, and exit.
@@ -113,10 +198,15 @@ fn ok<T: Serialize>(value: T) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(value)?)
 }
 
-fn handle(stream: UnixStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
-    let writer = Mutex::new(stream.try_clone()?);
+fn handle(
+    conn: Conn,
+    mut reader: BufReader<Conn>,
+    scope: Scope,
+    mgr: &Arc<Manager>,
+    sock: &Path,
+) -> Result<()> {
+    let writer = Mutex::new(conn.try_clone()?);
     let send = |reply: &Reply| write_line(&mut *writer.lock().unwrap(), reply);
-    let mut reader = BufReader::new(stream);
     let env: Envelope = match read_line(&mut reader) {
         Ok(Some(env)) => env,
         Ok(None) => return Ok(()),
@@ -135,7 +225,16 @@ fn handle(stream: UnixStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
             ),
         });
     }
-    if env.build != daemon_build() {
+    // Operations can take a long time, and streams can be idle.
+    conn.set_read_timeout(None)?;
+    if let Scope::Sandbox(sandbox) = &scope {
+        if matches!(env.request, Request::Shutdown | Request::Status) {
+            return send(&Reply::Error {
+                message: "Not allowed from a sandbox".into(),
+            });
+        }
+        log!("Request from sandbox {}: {:?}", sandbox.name, env.request);
+    } else if env.build != daemon_build() {
         send(&Reply::Message {
             text: "mbox: warning: the mbox daemon is from a different build; restart it \
                    with 'mbox daemon stop' (this stops all VMs)"
@@ -158,8 +257,9 @@ fn handle(stream: UnixStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
         }
     };
 
+    let scope = &scope;
     match env.request {
-        Request::Connect { slug, port } => match mgr.connect(&slug, port, &say) {
+        Request::Connect { slug, port } => match mgr.connect(scope, &slug, port, &say) {
             Ok(vm) => {
                 finish(ok(()))?;
                 splice(reader, vm)
@@ -172,7 +272,7 @@ fn handle(stream: UnixStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
                 let _ = finish(ok(()));
             })
         }
-        Request::List => finish(mgr.list().and_then(ok)),
+        Request::List => finish(mgr.list(scope).and_then(ok)),
         Request::Status => finish(ok(Status {
             pid: std::process::id(),
             build: daemon_build().into(),
@@ -182,17 +282,20 @@ fn handle(stream: UnixStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
             image,
             slug,
             ssh_key,
-        } => finish(mgr.create(&image, &slug, &ssh_key, &say).and_then(ok)),
-        Request::Start { slug } => finish(mgr.start(&slug, &say).and_then(ok)),
-        Request::Stop { slug } => finish(mgr.stop(&slug, &say).and_then(ok)),
-        Request::Restart { slug } => finish(mgr.restart(&slug, &say).and_then(ok)),
-        Request::Delete { slug } => finish(mgr.delete(&slug, &say).and_then(ok)),
+        } => finish(
+            mgr.create(scope, &image, &slug, &ssh_key, &say)
+                .and_then(ok),
+        ),
+        Request::Start { slug } => finish(mgr.start(scope, &slug, &say).and_then(ok)),
+        Request::Stop { slug } => finish(mgr.stop(scope, &slug, &say).and_then(ok)),
+        Request::Restart { slug } => finish(mgr.restart(scope, &slug, &say).and_then(ok)),
+        Request::Delete { slug } => finish(mgr.delete(scope, &slug, &say).and_then(ok)),
     }
 }
 
 /// Copy between the client (including anything already buffered from it)
 /// and the VM until both directions are done.
-fn splice(mut client: BufReader<UnixStream>, vm: UnixStream) -> Result<()> {
+fn splice(mut client: BufReader<Conn>, vm: UnixStream) -> Result<()> {
     let mut vm_writer = vm.try_clone()?;
     vm_writer.write_all(client.buffer())?;
     let buffered = client.buffer().len();

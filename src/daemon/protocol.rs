@@ -5,6 +5,12 @@
 //! lines (progress, for the user) and then a final [`Reply::Ok`] or
 //! [`Reply::Error`]. For [`Request::Connect`], the connection becomes a
 //! raw stream to the VM after `Ok`. Each request uses a new connection.
+//!
+//! Host clients connect to a unix socket. Clients in sandboxes connect over
+//! TCP, and send their sandbox's token as a line of its own before the
+//! request; the daemon reads nothing else until the token checks out, and
+//! the request then only reaches that sandbox's VMs, by their names within
+//! the sandbox.
 
 use std::io::{BufRead, Read, Write};
 
@@ -16,6 +22,11 @@ use serde::{Deserialize, Serialize};
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Requests are small; don't read unbounded lines.
 const MAX_LINE: u64 = 64 * 1024;
+/// Tokens are 64 hex digits; allow some slack, but not much, since the
+/// token line is read from anyone who can reach the port.
+const MAX_TOKEN_LINE: u64 = 256;
+/// The daemon's TCP port, unless `daemon.port` is set in multibox.toml.
+pub const DEFAULT_PORT: u16 = 29348;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Envelope {
@@ -135,6 +146,26 @@ pub fn read_line<T: DeserializeOwned>(r: &mut impl BufRead) -> Result<Option<T>>
         .context("Bad message")
 }
 
+/// Read the token line a TCP client sends first.
+pub fn read_token(r: &mut impl BufRead) -> Result<String> {
+    let mut line = Vec::new();
+    r.by_ref()
+        .take(MAX_TOKEN_LINE)
+        .read_until(b'\n', &mut line)?;
+    if line.pop() != Some(b'\n') {
+        bail!("No token");
+    }
+    String::from_utf8(line).context("Bad token")
+}
+
+pub fn write_token(w: &mut impl Write, token: &str) -> Result<()> {
+    if token.contains('\n') || token.len() as u64 >= MAX_TOKEN_LINE {
+        bail!("Bad token");
+    }
+    w.write_all(format!("{token}\n").as_bytes())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +189,19 @@ mod tests {
         let back: Envelope = read_line(&mut r).unwrap().unwrap();
         assert!(matches!(back.request, Request::Connect { port: 22, .. }));
         assert!(read_line::<Envelope>(&mut r).unwrap().is_none());
+    }
+
+    #[test]
+    fn tokens() {
+        let mut buf = vec![];
+        write_token(&mut buf, "abc").unwrap();
+        buf.extend_from_slice(b"{}\n");
+        let mut r = &buf[..];
+        assert_eq!(read_token(&mut r).unwrap(), "abc");
+        assert_eq!(r, b"{}\n");
+        assert!(read_token(&mut &b"abc"[..]).is_err());
+        assert!(read_token(&mut &vec![b'x'; 1000][..]).is_err());
+        assert!(write_token(&mut vec![], "a\nb").is_err());
     }
 
     #[test]

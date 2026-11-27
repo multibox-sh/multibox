@@ -38,6 +38,8 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum VmCommand {
+    /// List VMs
+    List,
     /// Create and start a new VM
     Create {
         /// Image to create the VM from (see 'mbox vmimage list')

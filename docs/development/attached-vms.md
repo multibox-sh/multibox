@@ -268,6 +268,50 @@ into the sandbox and relay its stream.
    - the per-sandbox token
    - quotas
    - ssh streams through the daemon
+
+   **Done (2026-11-27)**, tested end to end from the host acting as a
+   sandbox (`MBOX_DAEMON_ADDR=127.0.0.1:29348` plus a token registered for
+   an existing sandbox): token check, binding the id, create, `vm list`,
+   ssh by `<vm>.mbox.test`, and a stale VM hidden and then deleted after
+   the registration was given a new id.
+   - Naming: a sandbox's VM `<vm>` is `vms/<vm>.<sandbox name>/` on disk
+     and `<vm>.<sandbox>` to host commands. `vm.json` has an `owner` with
+     the sandbox's OpenShell id and name. The whole key is limited to 63
+     characters (socket paths). Host VMs can't have a `.` in their names.
+   - No ssh from the host into a sandbox's VMs: after 4.3 the host has no
+     path to them (Q5), so `connect` from the host refuses them, and
+     `mbox list` shows no address for them. The host can still list, stop,
+     restart and delete them.
+   - Stale VMs: a VM whose owner id isn't the requesting sandbox's is
+     invisible to it. When a sandbox creates a VM whose key is taken by a
+     stale one, the stale one is stopped and deleted first. Stale VMs with
+     other names wait for the reconcile pass (4.2).
+   - Tokens (`src/daemon/registry.rs`): `mbox sandbox create` mints a
+     token and writes its sha256 to `sandboxes/<name>.json` in the data
+     directory directly (the daemon needn't be running), replacing any
+     earlier registration of the name. The sandbox gets
+     `MBOX_DAEMON_ADDR=host.openshell.internal:<port>` and
+     `MBOX_DAEMON_TOKEN` with `--env` (plus `--no-credential-warnings`);
+     the token is hidden in the echoed command line. On the token's first
+     use, the daemon looks up the id with `openshell sandbox get` and
+     records it: while that sandbox exists, the name can't be reused.
+   - Transport: the daemon also listens on TCP `0.0.0.0:29348`
+     (`daemon.port`); if it can't bind, host VMs still work. A TCP client
+     sends its token as a line by itself (at most 256 bytes, within 10 s)
+     before the request, and nothing else is read until it checks out
+     (sha256 compared in constant time). Sandboxes can't use `status` or
+     `shutdown`. The protocol is otherwise unchanged, so no version bump.
+   - Client: with `MBOX_DAEMON_ADDR` and `MBOX_DAEMON_TOKEN` set, `mbox
+     vm ...` talks TCP with the token and never starts a daemon. That's
+     the basis for the in-sandbox client (Q4). New `mbox vm list`.
+   - Quotas (`sandbox_vms.max_count` 3, `max_memory_mib` 8192,
+     `max_disk_gib` 60): count and disk are checked at create, and memory
+     (4 GiB per running VM, now `MEMORY_MIB`) at every start. A
+     manager-wide lock covers checking and acting. Disk is allocated blocks
+     in the VM directory, so blocks an APFS clone shares with its image
+     count too (R6).
+   - Sandbox VMs use a host gvproxy (unconfined) until 4.3. They're not for
+     live work until then.
 2. Sandbox integration:
    - the in-sandbox client (and relay)
    - token and identity at `mbox sandbox create`

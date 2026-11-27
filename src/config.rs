@@ -129,6 +129,17 @@ impl Config {
         }
     }
 
+    /// The non-negative integer at `key` (an integer or a string holding
+    /// one), or `default` if unset.
+    pub fn get_u64(&self, key: &str, default: u64) -> Result<u64> {
+        match self.get(key)? {
+            None => Ok(default),
+            Some(v) => v
+                .parse()
+                .with_context(|| format!("{key} must be a non-negative integer, not '{v}'")),
+        }
+    }
+
     pub fn vmimage_names(&self) -> Vec<String> {
         self.doc
             .get("vmimage")
@@ -235,6 +246,15 @@ mod tests {
         assert!(c.unset("rhel.activation_key").unwrap());
         // The comment belonged to the [rhel] header, so it goes too.
         assert_eq!(c.doc.to_string(), "");
+    }
+
+    #[test]
+    fn integers() {
+        let c = config("[daemon]\nport = 1234\n[x]\ns = \"56\"\nbad = \"x\"\n");
+        assert_eq!(c.get_u64("daemon.port", 1).unwrap(), 1234);
+        assert_eq!(c.get_u64("x.s", 1).unwrap(), 56);
+        assert_eq!(c.get_u64("x.unset", 7).unwrap(), 7);
+        assert!(c.get_u64("x.bad", 1).is_err());
     }
 
     #[test]
