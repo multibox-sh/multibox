@@ -1,10 +1,5 @@
 ## VMs
 
-### central daemon for vm control
-
-Have a Unix domain socket that you can connect to and make (jsonrpc?)
-requests
-
 ### Detect whether the ssh config is set up
 
 `mbox vm create` always suggests `ssh <slug>.mbox.test`, which only works
@@ -24,27 +19,6 @@ Forward the control socket to VM's with a pre-minted credential that is
 scoped to that VM. The sandbox can only create its own vms (though they are
 visible to the host). When the sandbox is deleted, any VMs go with it.
 See [attached-vms.md](attached-vms.md) for the design questions.
-
-### Switch from libvirt to qemu-kvm or libkrun wrapper on Linux
-
-If we already need an infrastructure to manage VM processes on MacOS, it's unclear that we get anything from using libvirt. Using qemu-kvm directly should work, or libkrun could be used (but krunkit is MacOS only.)
-
-### Network isolation for VMs
-
-VMs aren't very interesting without the ability to install packages in VMs,
-but general network access complete ruins the openshell sandbox.
-
-#### Easy but convoluted
-
-- The sandbox starts an _in sandbox_ instance of gvfproxy and provides a
-  connection to it to the central daemon.
-- Outgoing networking connections from gvfproxy are handled by OpenShell's networking rules, which can be specifically bound to that binary.
-
-#### Also convoluted
-
-- We fork gvfproxy and add the ability to block outgoing network traffic, but redirect specific IP/ports on the internal network to host side services.
-- We run a http proxy - could be general like iron-proxy or something specific like a proxy just for package installation - on the host as one of those services
-- We configure the VM to use that proxy for package
 
 ### Faster networking for attached VMs on macOS
 
@@ -103,7 +77,7 @@ We might also want to offer things like:
 
 Support Fedora, CentOS Stream, etc. The OS would be detected from the image
 basename, with `--os` to override it. Only RHEL gets subscription
-registration, and the libvirt os-variant mapping needs extending.
+registration.
 
 ### Importing VM images from a URL
 
