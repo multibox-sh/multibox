@@ -82,16 +82,32 @@ fn connect(dirs: &Dirs) -> Result<Conn> {
     if let Some(conn) = try_connect(dirs)? {
         return Ok(conn);
     }
+    Ok(Conn::Unix(start(dirs)?))
+}
+
+/// Whether the daemon is running (on this host).
+pub fn is_running(dirs: &Dirs) -> Result<bool> {
+    Ok(try_connect_local(dirs)?.is_some())
+}
+
+/// Start the daemon in the background, detached from the terminal, and
+/// wait until it accepts connections. Returns a connection to it.
+pub fn start(dirs: &Dirs) -> Result<UnixStream> {
     let exe = std::env::current_exe().context("Can't find the mbox executable")?;
     let log = log_file(dirs);
     std::fs::create_dir_all(&dirs.data)?;
     eprintln!("Starting the mbox daemon (log: {})", log.display());
-    let mut child = process::spawn(command(&crate::argv![exe, "daemon", "run"]), &log)?;
+    // Detached: the daemon stops all VMs on SIGHUP, which closing the
+    // terminal could otherwise send it.
+    let mut child = process::spawn_detached(
+        command(&crate::argv![exe, "daemon", "run", "--foreground"]),
+        &log,
+    )?;
     let deadline = Instant::now() + START_TIMEOUT;
     let mut exited_at = None;
     loop {
         if let Some(stream) = try_connect_local(dirs)? {
-            return Ok(Conn::Unix(stream));
+            return Ok(stream);
         }
         // If it exited, another daemon may have just won the race to
         // start; give that one a moment.

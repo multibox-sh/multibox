@@ -7,8 +7,9 @@
 //! or SIGHUP or a [`Request::Shutdown`], it stops all its VMs first. At
 //! startup it stops VMs left behind by a daemon that crashed.
 //!
-//! `mbox vm` commands start it in the background if it isn't running; `mbox
-//! daemon run` runs it in the foreground.
+//! `mbox daemon run` and `mbox vm` commands start it in the background
+//! (detached, logging to `daemon.log`); `mbox daemon run --foreground` runs
+//! it in the foreground.
 
 pub mod client;
 pub mod conn;

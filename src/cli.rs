@@ -68,9 +68,13 @@ pub enum VmCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum DaemonCommand {
-    /// Run the daemon in the foreground (VM commands start it in the
-    /// background when needed)
-    Run,
+    /// Start the daemon in the background (VM commands also do this when
+    /// it isn't running)
+    Run {
+        /// Run in the foreground, logging to stderr, instead
+        #[arg(long)]
+        foreground: bool,
+    },
     /// Stop the daemon and all VMs
     Stop,
     /// Show whether the daemon is running

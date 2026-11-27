@@ -158,13 +158,16 @@ mbox vm restart my-test   # rebooting inside a krunkit VM stops it
 mbox vm delete my-test
 ```
 
-VMs are run by the mbox daemon, which `mbox vm` commands start in the
-background when it isn't running (logging to
-`~/.local/share/multibox/daemon.log`). When the daemon exits, it shuts down
-all VMs. `mbox daemon status` shows whether it is running, `mbox daemon
-stop` stops it (and the VMs), and `mbox daemon run` runs it in the
-foreground. After installing a new mbox, restart the daemon with `mbox
-daemon stop`; commands warn when the daemon is from a different build.
+VMs are run by the mbox daemon. `mbox daemon run` starts it in the
+background, detached from the terminal and logging to
+`~/.local/share/multibox/daemon.log`; `mbox vm` commands also start it when
+it isn't running. Sandboxes can't start it, so start it before using VMs
+from a sandbox. When the daemon exits, it shuts down all VMs. `mbox daemon
+status` shows whether it is running, `mbox daemon stop` stops it (and the
+VMs), and `mbox daemon run --foreground` runs it in the foreground, logging
+to the terminal. After installing a new mbox, restart the daemon (`mbox
+daemon stop`, then `mbox daemon run`); commands warn when the daemon is
+from a different build.
 
 Sandboxes can create and manage their own VMs (work in progress; their
 network isn't yet confined by the sandbox's policy). Inside the sandbox,

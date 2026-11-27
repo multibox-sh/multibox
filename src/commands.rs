@@ -125,7 +125,14 @@ pub fn vm(cmd: &VmCommand) -> Result<i32> {
 pub fn daemon(cmd: &DaemonCommand) -> Result<i32> {
     let dirs = Dirs::from_env()?;
     match cmd {
-        DaemonCommand::Run => daemon::run(dirs)?,
+        DaemonCommand::Run { foreground: true } => daemon::run(dirs)?,
+        DaemonCommand::Run { foreground: false } => {
+            if client::is_running(&dirs)? {
+                eprintln!("The mbox daemon is already running");
+            } else {
+                client::start(&dirs)?;
+            }
+        }
         DaemonCommand::Stop => {
             if client::try_request::<()>(&dirs, protocol::Request::Shutdown)?.is_none() {
                 eprintln!("The mbox daemon is not running");

@@ -203,8 +203,11 @@ fit the daemon-owns-children model).
      relays whole frames between it and a host gvproxy, and restarts
      gvproxy if it dies, dropping frames meanwhile. Throughput through
      the relay is ~220 MB/s, against ~300 MB/s direct (R7).
-   - The daemon is autostarted by `mbox vm` commands (`mbox daemon run`
-     in the background, logging to `daemon.log` in the data directory).
+   - The daemon is autostarted by `mbox vm` commands (`mbox daemon run
+     --foreground` in the background, logging to `daemon.log` in the data
+     directory). Later, `mbox daemon run` itself was made to start it that
+     way, and the daemon gets a session of its own (`setsid`): it shuts
+     down on SIGHUP, which closing the terminal could send.
      `mbox list` doesn't start it: without a daemon every VM is stopped.
    - The daemon takes an flock on `daemon.lock` in the runtime directory,
      so only one runs.

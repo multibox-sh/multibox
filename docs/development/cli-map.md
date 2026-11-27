@@ -41,7 +41,7 @@ mbox vm start|stop|restart|delete <slug>
 mbox vm ssh-proxy <hostname> [<port>]  # hostname is <slug>.mbox.test
 
 # The daemon that runs VMs (started on demand by 'mbox vm')
-mbox daemon run|stop|status
+mbox daemon run [--foreground]|stop|status
 
 # Toolboxes
 mbox toolbox create [registry/image] <slug>

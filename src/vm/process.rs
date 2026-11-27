@@ -16,8 +16,27 @@ use crate::exec::run;
 const POLL: Duration = Duration::from_millis(100);
 
 /// Spawn `cmd` in the background with stdin from /dev/null and output
-/// appended to `log`.
+/// appended to `log`, in a process group of its own (so that Ctrl-C in
+/// the terminal doesn't reach it).
 pub fn spawn(mut cmd: Command, log: &Path) -> Result<Child> {
+    cmd.process_group(0);
+    spawn_logged(cmd, log)
+}
+
+/// Like [`spawn`], but in a session of its own, detached from the
+/// terminal (so that closing the terminal doesn't send it SIGHUP).
+pub fn spawn_detached(mut cmd: Command, log: &Path) -> Result<Child> {
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
+    spawn_logged(cmd, log)
+}
+
+fn spawn_logged(mut cmd: Command, log: &Path) -> Result<Child> {
     let program = cmd.get_program().to_string_lossy().into_owned();
     let file = OpenOptions::new()
         .create(true)
@@ -27,8 +46,6 @@ pub fn spawn(mut cmd: Command, log: &Path) -> Result<Child> {
     cmd.stdin(Stdio::null())
         .stdout(file.try_clone()?)
         .stderr(file)
-        // Keep terminal signals (Ctrl-C) away from the VM.
-        .process_group(0)
         .spawn()
         .with_context(|| format!("Failed to run {program}"))
 }
