@@ -11,7 +11,20 @@
 #[path = "../../src/daemon/protocol.rs"]
 mod protocol;
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+mod net;
+
+/// Log a line with a timestamp (to the agent's log file).
+#[macro_export]
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        eprintln!("{secs} {}", format_args!($($arg)*))
+    }};
+}
+
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
@@ -21,8 +34,8 @@ use clap::{Parser, Subcommand};
 use serde::de::DeserializeOwned;
 
 use protocol::{
-    Created, Envelope, PROTOCOL_VERSION, Reply, Request, VmInfo, build_id, read_line, write_line,
-    write_token,
+    Created, Envelope, PROTOCOL_VERSION, REPLY_TIMEOUT, Reply, Request, VmInfo, build_id,
+    read_line, write_line, write_token,
 };
 
 const ADDR_ENV: &str = "MBOX_DAEMON_ADDR";
@@ -72,6 +85,10 @@ enum VmCommand {
         #[arg(default_value_t = 22)]
         port: u16,
     },
+    /// Run the network agent, which networks this sandbox's VMs (started
+    /// in the background by the other commands)
+    #[command(hide = true)]
+    NetAgent,
 }
 
 fn main() {
@@ -84,7 +101,16 @@ fn main() {
 }
 
 fn run(cmd: VmCommand) -> Result<()> {
+    // VMs get their network from the agent, so have it running whenever
+    // VMs may be.
+    if !matches!(
+        cmd,
+        VmCommand::Stop { .. } | VmCommand::Delete { .. } | VmCommand::NetAgent
+    ) {
+        net::ensure_agent()?;
+    }
     match cmd {
+        VmCommand::NetAgent => net::agent(),
         VmCommand::List => list(),
         VmCommand::Create { image, name } => {
             let ssh_key = ssh_public_key()?;
@@ -139,8 +165,12 @@ fn connect() -> Result<TcpStream> {
     Ok(stream)
 }
 
-/// Send `request` and read replies up to the final one, printing progress.
-fn exchange(request: Request) -> Result<(serde_json::Value, BufReader<TcpStream>)> {
+/// Send `request` and read replies up to the final one, printing progress
+/// if `show` is set. The reader may hold the start of a stream.
+pub(crate) fn exchange(
+    request: Request,
+    show: bool,
+) -> Result<(serde_json::Value, BufReader<TcpStream>)> {
     let stream = connect()?;
     write_line(
         &mut stream.try_clone()?,
@@ -150,19 +180,48 @@ fn exchange(request: Request) -> Result<(serde_json::Value, BufReader<TcpStream>
             request,
         },
     )?;
+    // Through OpenShell, connecting succeeds even if the daemon isn't
+    // running; then either nothing comes back, or the connection closes.
+    // The daemon sends keepalives while it works, so silence means it's
+    // not there.
+    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    let not_running = || {
+        anyhow!(
+            "The mbox daemon on the host isn't responding; it may not be running. \
+             (The user can start it on the host with 'mbox daemon run'.)"
+        )
+    };
     let mut reader = BufReader::new(stream);
     loop {
-        match read_line::<Reply>(&mut reader).context("Reading from the mbox daemon")? {
-            Some(Reply::Message { text }) => eprintln!("{text}"),
-            Some(Reply::Ok { value }) => return Ok((value, reader)),
+        let reply = match read_line::<Reply>(&mut reader) {
+            Ok(reply) => reply,
+            Err(e) if is_timeout(&e) => return Err(not_running()),
+            Err(e) => return Err(e.context("Reading from the mbox daemon")),
+        };
+        match reply {
+            Some(Reply::Message { text }) if show => eprintln!("{text}"),
+            Some(Reply::Message { .. } | Reply::Keepalive) => {}
+            Some(Reply::Ok { value }) => {
+                reader.get_ref().set_read_timeout(None)?;
+                return Ok((value, reader));
+            }
             Some(Reply::Error { message }) => return Err(anyhow!(message)),
-            None => bail!("The mbox daemon closed the connection"),
+            None => return Err(not_running()),
         }
     }
 }
 
+fn is_timeout(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        )
+    })
+}
+
 fn request<T: DeserializeOwned>(request: Request) -> Result<T> {
-    let (value, _) = exchange(request)?;
+    let (value, _) = exchange(request, true)?;
     Ok(serde_json::from_value(value)?)
 }
 
@@ -175,23 +234,22 @@ fn name_from_host(host: &str) -> String {
     }
 }
 
+/// Connect stdin/stdout to `port` on the VM, through its gvproxy here in
+/// the sandbox, starting the VM first if needed.
 fn ssh_proxy(host: &str, port: u16) -> Result<()> {
-    let (_, mut reader) = exchange(Request::Connect {
-        slug: name_from_host(host),
-        port,
-    })?;
-    let mut to_vm = reader.get_ref().try_clone()?;
+    let name = name_from_host(host);
+    // Quietly: ssh shows the proxy's stderr.
+    exchange(Request::Start { slug: name.clone() }, false)?;
+    let (stream, first) = net::connect(&name, port)?;
+    let mut to_vm = stream.try_clone()?;
     std::thread::spawn(move || {
         let _ = copy(&mut io::stdin().lock(), &mut to_vm);
         let _ = to_vm.shutdown(Shutdown::Write);
     });
     let mut stdout = io::stdout().lock();
-    // What the reader already has buffered comes first.
-    let buffered = reader.buffer().to_vec();
-    reader.consume(buffered.len());
-    stdout.write_all(&buffered)?;
+    stdout.write_all(&first)?;
     stdout.flush()?;
-    copy(reader.get_mut(), &mut stdout)?;
+    copy(&mut &stream, &mut stdout)?;
     Ok(())
 }
 

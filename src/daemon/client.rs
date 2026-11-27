@@ -138,6 +138,7 @@ fn exchange(stream: Conn, request: Request) -> Result<(serde_json::Value, BufRea
     loop {
         match read_line::<Reply>(&mut reader).context("Reading from the mbox daemon")? {
             Some(Reply::Message { text }) => eprintln!("{text}"),
+            Some(Reply::Keepalive) => {}
             Some(Reply::Ok { value }) => return Ok((value, reader)),
             Some(Reply::Error { message }) => return Err(anyhow!(message)),
             None => bail!("The mbox daemon closed the connection"),

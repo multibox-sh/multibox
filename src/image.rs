@@ -47,6 +47,7 @@ pub const CONTEXT: &[ContextFile] = &[
     repo_file!("client/Cargo.toml"),
     repo_file!("client/Cargo.lock"),
     repo_file!("client/src/main.rs"),
+    repo_file!("client/src/net.rs"),
     repo_file!("src/daemon/protocol.rs"),
 ];
 
@@ -162,6 +163,21 @@ mod tests {
         assert_eq!(context_hash(&a).len(), 64);
         assert_ne!(context_hash(&a), context_hash(&b));
         assert_ne!(context_hash(&a), context_hash(&c));
+    }
+
+    #[test]
+    fn context_has_all_client_sources() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("client/src");
+        for entry in std::fs::read_dir(src).unwrap() {
+            let name = format!(
+                "client/src/{}",
+                entry.unwrap().file_name().to_string_lossy()
+            );
+            assert!(
+                CONTEXT.iter().any(|f| f.name == name),
+                "{name} is missing from CONTEXT"
+            );
+        }
     }
 
     #[test]

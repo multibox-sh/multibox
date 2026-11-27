@@ -35,7 +35,11 @@ ADD bashrc /sandbox/.bashrc
 # Claude Code explicitly doesn't support root installs, not worth working around
 RUN . /sandbox/.bashrc && curl -fsSL https://claude.ai/install.sh | bash
 
-# Last, so that changing them doesn't redo the installs above
+# Last, so that changing them doesn't redo the installs above.
+# gvproxy networks this sandbox's VMs.
+USER root
+RUN dnf install -y --setopt=install_weak_deps=False gvisor-tap-vsock && dnf clean all
+USER sandbox
 COPY --from=client /build/client/target/release/mbox /usr/local/bin/mbox
 COPY ssh_config /etc/ssh/ssh_config.d/50-mbox.conf
 COPY vms.md /etc/mbox/vms.md

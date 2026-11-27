@@ -34,8 +34,8 @@ use crate::paths::Dirs;
 use crate::vm::manager::{Manager, Scope};
 use conn::Conn;
 use protocol::{
-    DAEMON_PORT, Envelope, PROTOCOL_VERSION, Reply, Request, Status, build_id, read_line,
-    read_token, write_line,
+    DAEMON_PORT, Envelope, KEEPALIVE_INTERVAL, LINK_TIMEOUT, PROTOCOL_VERSION, Reply, Request,
+    Status, build_id, read_line, read_token, write_line,
 };
 
 /// How long a client has to send its token and request.
@@ -235,8 +235,13 @@ fn handle(
     mgr: &Arc<Manager>,
     sock: &Path,
 ) -> Result<()> {
-    let writer = Mutex::new(conn.try_clone()?);
-    let send = |reply: &Reply| write_line(&mut *writer.lock().unwrap(), reply);
+    // Replies, up to the final one (after which the connection may be a
+    // stream, so nothing else may be written).
+    let out = Arc::new(Mutex::new(Out {
+        conn: conn.try_clone()?,
+        done: false,
+    }));
+    let send = |reply: &Reply| out.lock().unwrap().send(reply, false);
     let env: Envelope = match read_line(&mut reader) {
         Ok(Some(env)) => env,
         Ok(None) => return Ok(()),
@@ -247,16 +252,31 @@ fn handle(
         }
     };
     if env.protocol != PROTOCOL_VERSION {
+        let fix = match scope {
+            // Its client is built into the sandbox's image.
+            Scope::Sandbox(_) => "the sandbox needs to be recreated with the current mbox",
+            Scope::Host => "restart the daemon with 'mbox daemon stop' (this stops all VMs)",
+        };
         return send(&Reply::Error {
             message: format!(
                 "The mbox daemon speaks protocol {PROTOCOL_VERSION}, but this mbox speaks {}; \
-                 restart the daemon with 'mbox daemon stop' (this stops all VMs)",
+                 {fix}",
                 env.protocol
             ),
         });
     }
     // Operations can take a long time, and streams can be idle.
     conn.set_read_timeout(None)?;
+    // Show the client we're here and working, so it can tell a slow
+    // operation from a daemon that isn't there.
+    {
+        let out = out.clone();
+        std::thread::spawn(move || {
+            while out.lock().unwrap().send(&Reply::Keepalive, false).is_ok() {
+                std::thread::sleep(KEEPALIVE_INTERVAL);
+            }
+        });
+    }
     if let Scope::Sandbox(sandbox) = &scope {
         if matches!(env.request, Request::Shutdown | Request::Status) {
             return send(&Reply::Error {
@@ -277,14 +297,17 @@ fn handle(
         log!("{text}");
         let _ = send(&Reply::Message { text: text.into() });
     };
-    let finish = |result: Result<serde_json::Value>| match result {
-        Ok(value) => send(&Reply::Ok { value }),
-        Err(e) => {
-            log!("Error: {e:#}");
-            send(&Reply::Error {
-                message: format!("{e:#}"),
-            })
-        }
+    let finish = |result: Result<serde_json::Value>| {
+        let reply = match result {
+            Ok(value) => Reply::Ok { value },
+            Err(e) => {
+                log!("Error: {e:#}");
+                Reply::Error {
+                    message: format!("{e:#}"),
+                }
+            }
+        };
+        out.lock().unwrap().send(&reply, true)
     };
 
     let scope = &scope;
@@ -296,6 +319,37 @@ fn handle(
             }
             Err(e) => finish(Err(e)),
         },
+        Request::Watch => {
+            finish(ok(()))?;
+            // The client sends a line now and then; when it stops, it's
+            // gone, and closing the connection ends the watch.
+            let closer = conn.try_clone()?;
+            std::thread::spawn(move || {
+                let _ = closer.set_read_timeout(Some(LINK_TIMEOUT));
+                while let Ok(Some(_)) = read_line::<serde_json::Value>(&mut reader) {}
+                let _ = closer.shutdown(Shutdown::Both);
+            });
+            let mut writer = conn.try_clone()?;
+            mgr.watch(scope, |vms| write_line(&mut writer, &vms));
+            Ok(())
+        }
+        Request::Network { slug } => {
+            let Conn::Tcp(stream) = conn.try_clone()? else {
+                return finish(Err(anyhow!("Only for sandboxes")));
+            };
+            if !reader.buffer().is_empty() {
+                return finish(Err(anyhow!("Unexpected data before the network link")));
+            }
+            // Say Ok before attaching, so no frame comes before it. (A VM
+            // that exits in between just closes the link.)
+            match mgr.network_link(scope, &slug) {
+                Ok(link) => {
+                    finish(ok(()))?;
+                    link.attach(stream)
+                }
+                Err(e) => finish(Err(e)),
+            }
+        }
         Request::Shutdown => {
             say("Stopping all VMs and exiting");
             shutdown(mgr, sock, || {
@@ -320,6 +374,23 @@ fn handle(
         Request::Stop { slug } => finish(mgr.stop(scope, &slug, &say).and_then(ok)),
         Request::Restart { slug } => finish(mgr.restart(scope, &slug, &say).and_then(ok)),
         Request::Delete { slug } => finish(mgr.delete(scope, &slug, &say).and_then(ok)),
+    }
+}
+
+/// Where replies go.
+struct Out {
+    conn: Conn,
+    /// The final reply has been sent.
+    done: bool,
+}
+
+impl Out {
+    fn send(&mut self, reply: &Reply, last: bool) -> Result<()> {
+        if self.done {
+            anyhow::bail!("already finished");
+        }
+        self.done = last;
+        write_line(&mut self.conn, reply)
     }
 }
 

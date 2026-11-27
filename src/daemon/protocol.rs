@@ -2,7 +2,8 @@
 //!
 //! A client connects to the daemon's socket and sends one request as a
 //! line of JSON. The daemon answers with any number of [`Reply::Message`]
-//! lines (progress, for the user) and then a final [`Reply::Ok`] or
+//! lines (progress, for the user), [`Reply::Keepalive`] lines, and then a
+//! final [`Reply::Ok`] or
 //! [`Reply::Error`]. For [`Request::Connect`], the connection becomes a
 //! raw stream to the VM after `Ok`. Each request uses a new connection.
 //!
@@ -11,20 +12,46 @@
 //! request; the daemon reads nothing else until the token checks out, and
 //! the request then only reaches that sandbox's VMs, by their names within
 //! the sandbox.
+//!
+//! A sandbox's VMs are networked through a gvproxy in the sandbox, run by
+//! the sandbox's network agent. The agent keeps a [`Request::Watch`]
+//! connection open to learn which VMs are running, and for each one opens
+//! a [`Request::Network`] connection that carries the VM's frames (see
+//! [`read_frame`]).
 
-use std::io::{BufRead, Read, Write};
+use std::io::{self, BufRead, Read, Write};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on incompatible changes; the daemon refuses other versions.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 3;
 /// Requests are small; don't read unbounded lines.
 const MAX_LINE: u64 = 64 * 1024;
 /// Tokens are 64 hex digits; allow some slack, but not much, since the
 /// token line is read from anyone who can reach the port.
 const MAX_TOKEN_LINE: u64 = 256;
+/// See [`Reply::Keepalive`].
+pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
+/// How long a client waits for a reply line (see [`Reply::Keepalive`]).
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often [`Request::Watch`] repeats the list when nothing changes.
+pub const WATCH_INTERVAL: Duration = Duration::from_secs(10);
+/// How often each end of a [`Request::Network`] link sends a heartbeat.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+/// A [`Request::Network`] link (or a [`Request::Watch`]) that's silent
+/// this long is dead. (A close on one side doesn't always reach the other
+/// through OpenShell.)
+pub const LINK_TIMEOUT: Duration = Duration::from_secs(20);
+/// An empty frame: a heartbeat on a network link.
+pub const HEARTBEAT: [u8; 4] = [0; 4];
+/// Larger than any frame libkrun, qemu or gvproxy sends (64 KiB plus
+/// headers).
+pub const MAX_FRAME: usize = 1 << 20;
+
 /// The daemon's TCP port. (It's also in the sandbox's network policy,
 /// `containers/sandbox/policy.yaml`.)
 pub const DAEMON_PORT: u16 = 29348;
@@ -67,6 +94,18 @@ pub enum Request {
         slug: String,
         port: u16,
     },
+    /// From a sandbox: after `Ok`, the daemon sends the sandbox's running
+    /// VMs ([`Vec<NetVm>`]) as a line of JSON, again whenever they change,
+    /// and at least every [`WATCH_INTERVAL`]. The client sends a line (any
+    /// JSON) at least every [`HEARTBEAT_INTERVAL`] to show it's alive.
+    Watch,
+    /// From a sandbox: the connection becomes the network link of running
+    /// VM `slug` after `Ok`, carrying frames in qemu's framing, plus
+    /// heartbeats (empty frames) both ways. A new connection replaces the
+    /// VM's previous one.
+    Network {
+        slug: String,
+    },
     /// Stop all VMs and exit.
     Shutdown,
     /// Returns [`Status`].
@@ -76,9 +115,21 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Reply {
-    Message { text: String },
-    Ok { value: serde_json::Value },
-    Error { message: String },
+    Message {
+        text: String,
+    },
+    /// Sent as soon as the daemon has the request, and then every
+    /// [`KEEPALIVE_INTERVAL`] until the final reply, so that a client can
+    /// tell a slow operation from a daemon that isn't there (through
+    /// OpenShell, connecting succeeds whether or not the daemon is
+    /// running).
+    Keepalive,
+    Ok {
+        value: serde_json::Value,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -88,6 +139,13 @@ pub struct VmInfo {
     /// Where to reach the VM from the host, for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+}
+
+/// A running VM, for the network agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetVm {
+    pub slug: String,
+    pub mac: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -167,6 +225,35 @@ pub fn write_token(w: &mut impl Write, token: &str) -> Result<()> {
     Ok(())
 }
 
+/// Read one frame (with its 4-byte big-endian length prefix, qemu's
+/// framing) into `buf`; Ok(false) at a clean end of stream. An empty
+/// frame (length 0) is a heartbeat.
+pub fn read_frame(r: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<bool> {
+    let mut len = [0u8; 4];
+    match r.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let n = u32::from_be_bytes(len) as usize;
+    if n > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("frame of {n} bytes"),
+        ));
+    }
+    buf.clear();
+    buf.extend_from_slice(&len);
+    buf.resize(4 + n, 0);
+    r.read_exact(&mut buf[4..])?;
+    Ok(true)
+}
+
+/// Whether a frame read by [`read_frame`] is a heartbeat.
+pub fn is_heartbeat(frame: &[u8]) -> bool {
+    frame.len() == 4
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +277,22 @@ mod tests {
         let back: Envelope = read_line(&mut r).unwrap().unwrap();
         assert!(matches!(back.request, Request::Connect { port: 22, .. }));
         assert!(read_line::<Envelope>(&mut r).unwrap().is_none());
+    }
+
+    #[test]
+    fn frames() {
+        let data = [0, 0, 0, 3, b'a', b'b', b'c', 0, 0, 0, 0, 0, 0];
+        let mut r = &data[..];
+        let mut buf = vec![];
+        assert!(read_frame(&mut r, &mut buf).unwrap());
+        assert_eq!(buf, [0, 0, 0, 3, b'a', b'b', b'c']);
+        assert!(!is_heartbeat(&buf));
+        assert!(read_frame(&mut r, &mut buf).unwrap());
+        assert_eq!(buf, HEARTBEAT);
+        assert!(is_heartbeat(&buf));
+        let big = (MAX_FRAME as u32 + 1).to_be_bytes();
+        assert!(read_frame(&mut &big[..], &mut buf).is_err());
+        assert!(!read_frame(&mut &[][..], &mut buf).unwrap());
     }
 
     #[test]

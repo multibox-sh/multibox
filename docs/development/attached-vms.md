@@ -42,6 +42,10 @@ So **network isolation is required before the feature counts as complete.**
 Other parts can work first with the existing networking, and isolation can
 come after.
 
+**Done in step 4.3:** a sandbox's VMs are networked only through a
+gvproxy inside the sandbox, so their egress is governed by the sandbox's
+policy, and they can't reach the host, the LAN or other VMs.
+
 ## Decisions so far
 
 - **Sandbox identity is not the sandbox name.** VMs belong to something
@@ -314,8 +318,6 @@ into the sandbox and relay its stream.
      manager-wide lock covers checking and acting. Disk is allocated blocks
      in the VM directory, so blocks an APFS clone shares with its image
      count too (R6).
-   - Sandbox VMs use a host gvproxy (unconfined) until 4.3. They're not for
-     live work until then.
 2. Sandbox integration:
    - the in-sandbox client (and relay)
    - token and identity at `mbox sandbox create`
@@ -364,11 +366,67 @@ into the sandbox and relay its stream.
      Revisit if specific cases turn out to need otherwise.
 3. Networking: gvproxy in the sandbox, with the daemon relaying the VM's
    stream to it (Q7).
-4. Future work: snapshot and restore.
 
-Until 4.3, sandbox VMs aren't isolated: they'd get a host-side gvproxy with
-unrestricted egress. Should they be opt-in, or limited to development use,
-until then?
+   **Done (2026-11-27)**, tested end to end with a sandbox from the new
+   image: a VM registered with Red Hat and ran `dnf install` through the
+   sandbox's gvproxy; `www.example.com`, `www.redhat.com` (not in
+   policy), `1.1.1.1`, the podman machine gateway and the daemon port (via
+   gvproxy's host address) were all refused; NTP was denied. gvproxy and
+   the agent both have the sandbox's init as parent. Killing gvproxy, or
+   the agent (restarted by the next `mbox vm` command), the VM's network
+   came back within seconds. Deleting the sandbox deleted the VM.
+   - The network agent (`client/src/net.rs`): every in-sandbox `mbox vm`
+     command except stop and delete makes sure `mbox vm net-agent` is
+     running (an flock on `/tmp/mbox-net/agent.lock`; started with
+     `setsid -f`, so its parent is init and it gets no other process's
+     endpoints). It keeps a `watch` connection to the daemon, which sends
+     the sandbox's running VMs (name and MAC) whenever they change and
+     every 10 s; the agent sends a line every 5 s, so the daemon notices
+     a dead watcher.
+   - For each running VM, the agent opens a `network` connection, then
+     starts a gvproxy (`setsid -f`, environment cleared, so no token; in
+     `/tmp/mbox-net/<vm>/`, with the same subnet and static lease as on
+     the host) and relays frames between them. When either side ends, it
+     starts over with a new gvproxy; when the daemon refuses the link (the
+     VM stopped), the relay ends, and the watch starts a new one if the
+     VM runs again.
+   - On the daemon side, a sandbox VM's netrelay has no gvproxy; each
+     `network` connection replaces the previous one (`netrelay::Link`),
+     and frames are dropped while there's none. Both ends send a
+     heartbeat (an empty frame) every 5 s and drop a link silent for
+     20 s, though in practice a close did come through promptly.
+   - ssh: the in-sandbox `ssh-proxy` asks the daemon to start the VM, then
+     goes through the local gvproxy's `/tunnel`; the daemon refuses
+     `connect` for sandbox VMs. ssh is fast (no daemon in the path).
+   - Policy: `vm_rhel` gives gvproxy `subscription.rhsm.redhat.com` and
+     `cdn.redhat.com`, both `tls: skip`. Anything else a test needs (PyPI,
+     a git host) has to be added there. The image installs Fedora's
+     `gvisor-tap-vsock` (`/usr/libexec/podman/gvproxy`, not a symlink).
+   - The protocol is now version 2 (`watch`, `network`).
+   - **No VM starts without its network.** Before starting a sandbox's
+     VM, the daemon lists it (as pending) in the sandbox's watch and waits
+     up to 30 s for the agent's `network` link; otherwise the start fails,
+     saying the agent didn't connect. Found in testing: an agent that
+     never connected left a VM booting for 16 minutes with no network, so
+     cloud-init's registration failed for good. So a VM started from the
+     host (`mbox vm start <vm>.<sandbox>`) needs the agent running in the
+     sandbox (any in-sandbox `mbox vm` command starts it).
+   - **A daemon that isn't running is reported, not waited on.** Through
+     OpenShell, connecting to the daemon's port succeeds even when the
+     daemon isn't running; then the connection either hangs or closes.
+     (An agent started before the daemon hung for good in its first
+     request, which is how the VM above lost its network.) So the daemon
+     now sends a `keepalive` reply line as soon as it has a request and
+     every 5 s until the final reply, and sandbox clients give up after
+     10 s without a line, saying the daemon isn't responding. The agent
+     retries every 2 s, so it connects within seconds of the daemon
+     starting. The protocol is version 3.
+   - A protocol mismatch from a sandbox says the sandbox needs to be
+     recreated (its client is in its image), not that the daemon should be
+     restarted.
+   - `mbox sandbox build-image <project>` builds the image without
+     creating a sandbox (useful for testing).
+4. Future work: snapshot and restore.
 
 ### Step 5: Linux again
 

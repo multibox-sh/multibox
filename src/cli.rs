@@ -134,6 +134,12 @@ pub struct SelectArgs {
 pub enum SandboxCommand {
     /// Create a new sandbox
     Create(CreateArgs),
+    /// Build a project's sandbox image if it's out of date ('create' does
+    /// this too)
+    BuildImage {
+        /// The project, e.g. linux-mcp-server
+        project: String,
+    },
 }
 
 #[derive(Debug, Args)]

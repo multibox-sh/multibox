@@ -3,7 +3,8 @@
 //!
 //! Every VM is the same shape: a hypervisor process whose virtio-net is
 //! one end of a socketpair (fd [`NET_FD`], qemu's stream framing), the
-//! other end relayed by the daemon to the VM's gvproxy; a virtio console
+//! other end relayed by the daemon to the VM's gvproxy (on the host, or
+//! for a sandbox's VM, in the sandbox); a virtio console
 //! (the guest's `hvc0`) logged to `serial.log`; and a backend-specific way
 //! to ask the guest to shut down ([`Stopper`]). The backends only differ in
 //! the command line, the disk format, and the [`Stopper`].
@@ -26,11 +27,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::netrelay::{self, Gvproxy};
+use super::netrelay::{self, Gvproxy, Link};
 use super::{VmRecord, cloudinit, gvproxy, krunkit, process, qemu};
 use crate::daemon::log;
 use crate::exec::{Argv, command};
 use crate::paths::{Dirs, read_json, write_json};
+use std::sync::Arc;
 
 /// The fd the hypervisor gets its network connection on.
 pub const NET_FD: i32 = 3;
@@ -116,9 +118,13 @@ pub struct Launched {
     pub child: Child,
     pub relay: JoinHandle<()>,
     pub stopper: Stopper,
+    /// For a sandbox's VM, where the sandbox's network connection goes.
+    pub link: Option<Arc<Link>>,
 }
 
-pub fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<Launched> {
+/// Start the VM. A sandbox's VM is networked through `link`, which should
+/// already be connected to the sandbox.
+pub fn launch(dirs: &Dirs, rec: &VmRecord, link: Option<Arc<Link>>) -> Result<Launched> {
     let dir = rec.dir(dirs);
     let runtime = dirs.vm_runtime(&rec.slug)?;
     let mac = rec.mac.as_deref().context("VM record has no MAC address")?;
@@ -133,13 +139,20 @@ pub fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<Launched> {
         attach_iso: !provisioned(dirs, rec)?,
     })?;
 
-    let gvproxy = Gvproxy {
-        exe: gvproxy::exe()?,
-        runtime: runtime.clone(),
-        log: dir.join(GVPROXY_LOG),
-        mac: mac.to_string(),
+    // A host VM gets a gvproxy here; a sandbox's VM uses one in the sandbox.
+    let host_gvproxy = match rec.owner {
+        None => {
+            let gvproxy = Gvproxy {
+                exe: gvproxy::exe()?,
+                runtime: runtime.clone(),
+                log: dir.join(GVPROXY_LOG),
+                mac: mac.to_string(),
+            };
+            let (child, net) = gvproxy.launch()?;
+            Some((gvproxy, child, net))
+        }
+        Some(_) => None,
     };
-    let (mut gvproxy_child, net) = gvproxy.launch()?;
     let (vm_net, child_net) = UnixStream::pair()?;
 
     let mut cmd = command(&vm_command.args);
@@ -148,8 +161,10 @@ pub fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<Launched> {
     let mut child = match process::spawn(cmd, &log_path) {
         Ok(child) => child,
         Err(e) => {
-            let _ = gvproxy_child.kill();
-            let _ = gvproxy_child.wait();
+            if let Some((_, mut child, _)) = host_gvproxy {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             return Err(e);
         }
     };
@@ -163,7 +178,17 @@ pub fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<Launched> {
             stopper: vm_command.stopper.clone(),
         },
     )?;
-    let relay = netrelay::start(rec.slug.clone(), vm_net, gvproxy, gvproxy_child, net)?;
+    let (relay, link) = match host_gvproxy {
+        Some((gvproxy, gvproxy_child, net)) => (
+            netrelay::start(rec.slug.clone(), vm_net, gvproxy, gvproxy_child, net)?,
+            None,
+        ),
+        None => {
+            let link = link.context("No network link for a sandbox's VM")?;
+            let relay = netrelay::start_attached(rec.slug.clone(), vm_net, link.clone())?;
+            (relay, Some(link))
+        }
+    };
 
     std::thread::sleep(Duration::from_secs(1));
     if let Some(status) = child.try_wait()? {
@@ -175,6 +200,7 @@ pub fn launch(dirs: &Dirs, rec: &VmRecord) -> Result<Launched> {
         child,
         relay,
         stopper: vm_command.stopper,
+        link,
     })
 }
 

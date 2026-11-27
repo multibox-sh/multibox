@@ -26,6 +26,17 @@ mbox vm delete test1
   VM service). If `ssh` or a command fails because a VM is stopped, start
   it again with `mbox vm start <name>` (or just `ssh`, which starts it).
   Disks are kept, so what you installed is still there.
+- **Network:** a VM can only reach what this sandbox's network policy
+  allows for VMs: Red Hat registration and the RHEL CDN (so `dnf install`
+  from RHEL repositories works). Other destinations, including PyPI,
+  GitHub and the internet in general, are refused; ask the user if you
+  need more. Inside the VM, `192.168.200.254` is this sandbox's loopback,
+  so a server listening on localhost here is reachable from the VM.
+  Ping, NTP and DNS servers other than the VM's default don't work.
+- VMs get their network from a background process here (`mbox vm
+  net-agent`, started by `mbox vm` commands; log in
+  `/tmp/mbox-net/agent.log`). If a VM seems to have lost its network,
+  running any `mbox vm` command restarts it.
 - Limits: a few VMs per sandbox (3 by default), with limits on memory
   (VMs have 4 GiB each, 8 GiB total by default) and disk. Delete VMs you
   no longer need.

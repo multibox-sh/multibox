@@ -14,6 +14,7 @@ mbox connect [--agent/--shell] <slug>
 
 # Sandboxes
 mbox sandbox create [-i/--interactive] -r <repo> -a <agent> <slug>
+mbox sandbox build-image <project>
 
 # Simple CLI for editing ~/.config/multibox/multibox.toml; not all
 # edits are necessarily possible this way.

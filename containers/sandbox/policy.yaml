@@ -39,6 +39,18 @@ network_policies:
     binaries:
       - { path: /usr/local/bin/mbox }
 
+  vm_rhel:
+    # What this sandbox's VMs may reach: their traffic leaves through
+    # gvproxy. tls: skip passes the guest's TLS through untouched, so its
+    # entitlement certificates work and it needs no CA. Registration
+    # (cloud-init, at first boot) and packages from the RHEL CDN.
+    name: vm-rhel
+    endpoints:
+      - { host: subscription.rhsm.redhat.com, port: 443, tls: skip }
+      - { host: cdn.redhat.com, port: 443, tls: skip }
+    binaries:
+      - { path: /usr/libexec/podman/gvproxy }
+
   claude_code:
     name: claude-code
     endpoints:

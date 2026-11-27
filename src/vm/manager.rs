@@ -16,11 +16,11 @@ use anyhow::{Context, Result, bail};
 use rustix::process::Pid;
 
 use super::{
-    Backend, ISO, MEMORY_MIB, Owner, VmRecord, cloudinit, find_record, machine, random_mac,
-    records, ssh_proxy, validate_key, validate_slug, write_record,
+    Backend, ISO, MEMORY_MIB, Owner, VmRecord, cloudinit, find_record, machine, netrelay,
+    random_mac, records, ssh_proxy, validate_key, validate_slug, write_record,
 };
 use crate::config::Config;
-use crate::daemon::protocol::{Created, VmInfo};
+use crate::daemon::protocol::{Created, NetVm, VmInfo, WATCH_INTERVAL};
 use crate::daemon::{log, registry};
 use crate::openshell;
 use crate::paths::{Dirs, now};
@@ -28,6 +28,11 @@ use crate::vmimage;
 
 /// Progress for the user, sent to the client.
 pub type Say<'a> = &'a (dyn Fn(&str) + Sync);
+
+/// How long to wait for a sandbox's network agent to connect a VM's
+/// network before starting the VM (it boots and runs cloud-init right
+/// away, and needs the network for that).
+const NETWORK_WAIT: Duration = Duration::from_secs(30);
 
 /// How long [`Manager::connect`] waits for a (possibly just started) VM to
 /// accept a connection.
@@ -39,6 +44,9 @@ struct RunningVm {
     stopper: machine::Stopper,
     /// The owning sandbox's id, for its memory quota.
     owner_id: Option<String>,
+    /// For a sandbox's VM, where its network connection from the sandbox goes.
+    link: Option<Arc<netrelay::Link>>,
+    mac: String,
     exited: Mutex<bool>,
     cond: Condvar,
 }
@@ -135,13 +143,24 @@ fn disk_usage(dir: &Path) -> u64 {
         .sum()
 }
 
+struct PendingVm {
+    owner_id: String,
+    mac: String,
+    link: Arc<netrelay::Link>,
+}
+
 pub struct Manager {
     dirs: Dirs,
     ops: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     running: Mutex<HashMap<String, Arc<RunningVm>>>,
+    /// Sandbox VMs about to start, waiting for their network link.
+    pending: Mutex<HashMap<String, PendingVm>>,
     /// Held while checking a sandbox's quota and acting on it, so that
     /// concurrent creates or starts can't both fit under it.
     quota: Mutex<()>,
+    /// Bumped whenever a VM starts or exits, for [`Manager::watch`].
+    generation: Mutex<u64>,
+    changed: Condvar,
     shutting_down: AtomicBool,
 }
 
@@ -151,7 +170,10 @@ impl Manager {
             dirs,
             ops: Mutex::default(),
             running: Mutex::default(),
+            pending: Mutex::default(),
             quota: Mutex::default(),
+            generation: Mutex::new(0),
+            changed: Condvar::new(),
             shutting_down: AtomicBool::new(false),
         })
     }
@@ -368,6 +390,10 @@ impl Manager {
         if self.shutting_down.load(Ordering::SeqCst) {
             bail!("The daemon is shutting down");
         }
+        let link = match &rec.owner {
+            Some(owner) => Some(self.wait_for_network(rec, owner, say)?),
+            None => None,
+        };
         let (mut child, relay, vm) = {
             let _quota = rec.owner.as_ref().map(|_| self.quota.lock().unwrap());
             if let Some(owner) = &rec.owner {
@@ -377,11 +403,14 @@ impl Manager {
                 child,
                 relay,
                 stopper,
-            } = machine::launch(&self.dirs, rec)?;
+                link,
+            } = machine::launch(&self.dirs, rec, link)?;
             let vm = Arc::new(RunningVm {
                 pid: child.id(),
                 stopper,
                 owner_id: rec.owner.as_ref().map(|o| o.sandbox_id.clone()),
+                link,
+                mac: rec.mac.clone().unwrap_or_default(),
                 exited: Mutex::new(false),
                 cond: Condvar::new(),
             });
@@ -389,6 +418,7 @@ impl Manager {
                 .lock()
                 .unwrap()
                 .insert(rec.slug.clone(), vm.clone());
+            self.notify();
             (child, relay, vm)
         };
         say(&format!("Started VM ({} pid {})", rec.backend, vm.pid));
@@ -411,6 +441,7 @@ impl Manager {
                     running.remove(&rec.slug);
                 }
             }
+            mgr.notify();
             vm.mark_exited();
         });
         Ok(())
@@ -504,9 +535,9 @@ impl Manager {
         say: Say,
     ) -> Result<UnixStream> {
         let rec = self.resolve(scope, name)?;
-        if matches!(scope, Scope::Host) && rec.owner.is_some() {
-            // Once a sandbox's VMs are networked through the sandbox's
-            // gvproxy, the host has no path to them; don't offer one now.
+        if rec.owner.is_some() {
+            // Its gvproxy is in the sandbox, so the daemon has no path to
+            // it; the sandbox connects through its own gvproxy.
             bail!("VM '{name}' belongs to a sandbox; connect to it from inside the sandbox");
         }
         let slug = &rec.slug;
@@ -531,6 +562,102 @@ impl Manager {
                 Err(_) => std::thread::sleep(POLL),
             }
         }
+    }
+
+    /// Have the sandbox's network agent connect the VM's network (it sees
+    /// the VM in its watch), and wait for it.
+    fn wait_for_network(
+        &self,
+        rec: &VmRecord,
+        owner: &Owner,
+        say: Say,
+    ) -> Result<Arc<netrelay::Link>> {
+        let link = netrelay::Link::new();
+        self.pending.lock().unwrap().insert(
+            rec.slug.clone(),
+            PendingVm {
+                owner_id: owner.sandbox_id.clone(),
+                mac: rec.mac.clone().unwrap_or_default(),
+                link: link.clone(),
+            },
+        );
+        self.notify();
+        let attached = link.wait_attached(Duration::from_secs(2)) || {
+            say("Waiting for the sandbox's network agent to connect...");
+            link.wait_attached(NETWORK_WAIT)
+        };
+        self.pending.lock().unwrap().remove(&rec.slug);
+        if !attached {
+            bail!(
+                "The sandbox's network agent didn't connect, so the VM wasn't started \
+                 (in the sandbox, see /tmp/mbox-net/agent.log; any 'mbox vm' command \
+                 there starts the agent)"
+            );
+        }
+        Ok(link)
+    }
+
+    fn notify(&self) {
+        *self.generation.lock().unwrap() += 1;
+        self.changed.notify_all();
+    }
+
+    /// Send the sandbox's running VMs with `send` now, whenever they
+    /// change, and at least every [`WATCH_INTERVAL`], until `send` fails.
+    pub fn watch(&self, scope: &Scope, mut send: impl FnMut(&[NetVm]) -> Result<()>) {
+        let Scope::Sandbox(sandbox) = scope else {
+            return;
+        };
+        let local = |slug: &str| slug.split_once('.').map_or(slug, |(n, _)| n).to_string();
+        let mut seen = *self.generation.lock().unwrap();
+        loop {
+            let mut vms: Vec<NetVm> = self
+                .running
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, vm)| vm.owner_id.as_deref() == Some(&sandbox.id))
+                .map(|(slug, vm)| NetVm {
+                    slug: local(slug),
+                    mac: vm.mac.clone(),
+                })
+                .collect();
+            vms.extend(
+                self.pending
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, vm)| vm.owner_id == sandbox.id)
+                    .map(|(slug, vm)| NetVm {
+                        slug: local(slug),
+                        mac: vm.mac.clone(),
+                    }),
+            );
+            vms.sort_by(|a, b| a.slug.cmp(&b.slug));
+            if send(&vms).is_err() {
+                return;
+            }
+            let generation = self.generation.lock().unwrap();
+            let (generation, _) = self
+                .changed
+                .wait_timeout_while(generation, WATCH_INTERVAL, |g| *g == seen)
+                .unwrap();
+            seen = *generation;
+        }
+    }
+
+    /// The network link of the sandbox's running VM `name`.
+    pub fn network_link(&self, scope: &Scope, name: &str) -> Result<Arc<netrelay::Link>> {
+        let rec = self.resolve(scope, name)?;
+        if let Some(pending) = self.pending.lock().unwrap().get(&rec.slug) {
+            return Ok(pending.link.clone());
+        }
+        let Some(vm) = self.running(&rec.slug) else {
+            bail!("VM '{name}' is not running");
+        };
+        vm.link
+            .clone()
+            .with_context(|| format!("VM '{name}' isn't networked through a sandbox"))
     }
 
     /// Whether anything belongs to sandboxes, so [`Manager::reconcile`]
@@ -785,6 +912,8 @@ mod tests {
                 pid: 0,
                 stopper: machine::Stopper::Krunkit { rest_port: 0 },
                 owner_id: id.map(Into::into),
+                link: None,
+                mac: String::new(),
                 exited: Mutex::new(false),
                 cond: Condvar::new(),
             })
@@ -849,6 +978,8 @@ mod tests {
                 pid: 0,
                 stopper: machine::Stopper::Krunkit { rest_port: 0 },
                 owner_id: Some(id.into()),
+                link: None,
+                mac: String::new(),
                 exited: Mutex::new(false),
                 cond: Condvar::new(),
             })
