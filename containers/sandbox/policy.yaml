@@ -30,6 +30,15 @@ landlock:
 # SHA256 integrity is enforced in Rust via trust-on-first-use, not here.
 
 network_policies:
+  mbox_daemon:
+    # The mbox daemon on the host, for managing this sandbox's VMs. The
+    # stream to a VM can be quiet until the VM speaks, so no TLS handling.
+    name: mbox-daemon
+    endpoints:
+      - { host: host.openshell.internal, port: 29348, protocol: tcp, tls: skip }
+    binaries:
+      - { path: /usr/local/bin/mbox }
+
   claude_code:
     name: claude-code
     endpoints:

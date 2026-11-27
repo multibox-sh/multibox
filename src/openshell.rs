@@ -10,6 +10,9 @@ use crate::exec::{Argv, run};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct Sandbox {
+    /// OpenShell's stable id for the sandbox.
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub id: String,
     #[serde(default, deserialize_with = "lenient_string")]
     pub name: String,
     #[serde(default, deserialize_with = "lenient_string")]
@@ -89,7 +92,7 @@ mod tests {
     #[test]
     fn parse() {
         let (sandboxes, token) = parse_page(
-            r#"{"sandboxes": [{"name": "a", "phase": "Ready", "created_at": "2026-01-01",
+            r#"{"sandboxes": [{"id": "u1", "name": "a", "phase": "Ready", "created_at": "2026-01-01",
                 "extra": 1}, {"name": "b", "created_at": 12}],
                 "next_page_token": "t2"}"#,
         )
@@ -97,6 +100,7 @@ mod tests {
         assert_eq!(token.as_deref(), Some("t2"));
         assert_eq!(sandboxes.len(), 2);
         assert!(sandboxes[0].is_ready());
+        assert_eq!(sandboxes[0].id, "u1");
         assert_eq!(sandboxes[1].phase, "");
         assert_eq!(sandboxes[1].created_at, "12");
     }

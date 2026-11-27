@@ -29,17 +29,18 @@ use serde::Serialize;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
-use crate::config::Config;
 use crate::paths::Dirs;
 use crate::vm::manager::{Manager, Scope};
 use conn::Conn;
 use protocol::{
-    DEFAULT_PORT, Envelope, PROTOCOL_VERSION, Reply, Request, Status, build_id, read_line,
+    DAEMON_PORT, Envelope, PROTOCOL_VERSION, Reply, Request, Status, build_id, read_line,
     read_token, write_line,
 };
 
 /// How long a client has to send its token and request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often to look for sandboxes that are gone.
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Log a line to the daemon's stderr (its log file when started in the
 /// background).
@@ -74,8 +75,7 @@ pub fn run(dirs: Dirs) -> Result<()> {
         daemon_build(),
         std::process::id()
     );
-    let port = u16::try_from(Config::load(&dirs)?.get_u64("daemon.port", DEFAULT_PORT.into())?)
-        .context("daemon.port is out of range")?;
+    let port = DAEMON_PORT;
     let mgr = Manager::new(dirs);
     mgr.stop_orphans()?;
     let listener =
@@ -91,6 +91,11 @@ pub fn run(dirs: Dirs) -> Result<()> {
             std::thread::spawn(move || serve_tcp(tcp, mgr, sock));
         }
         Err(e) => log!("Can't listen on port {port}, so sandboxes can't use VMs: {e}"),
+    }
+
+    {
+        let mgr = mgr.clone();
+        std::thread::spawn(move || reconcile_loop(&mgr));
     }
 
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
@@ -122,6 +127,30 @@ pub fn run(dirs: Dirs) -> Result<()> {
     }
     drop(lock);
     Ok(())
+}
+
+/// Now and then, stop the VMs of sandboxes that aren't Ready and delete
+/// those of sandboxes that are gone (see [`Manager::reconcile`]).
+fn reconcile_loop(mgr: &Manager) {
+    let mut last_error = None;
+    loop {
+        let result = mgr.has_sandbox_state().and_then(|any| {
+            if !any {
+                return Ok(());
+            }
+            let openshell = crate::exec::find_exe("openshell")?;
+            mgr.reconcile(&crate::openshell::list_sandboxes(&openshell)?)
+        });
+        // Report a persistent problem once, not every time.
+        let error = result.err().map(|e| format!("{e:#}"));
+        if let Some(e) = &error
+            && error != last_error
+        {
+            log!("Can't check the state of sandboxes: {e}");
+        }
+        last_error = error;
+        std::thread::sleep(RECONCILE_INTERVAL);
+    }
 }
 
 fn serve_tcp(listener: TcpListener, mgr: Arc<Manager>, sock: PathBuf) {

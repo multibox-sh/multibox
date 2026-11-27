@@ -1,10 +1,21 @@
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora:latest
+
+# The in-sandbox mbox client (client/ in the mbox sources)
+FROM ${BASE_IMAGE} AS client
+RUN dnf install -y --setopt=install_weak_deps=False cargo && dnf clean all
+WORKDIR /build
+COPY client/Cargo.toml client/Cargo.lock client/
+COPY client/src client/src
+COPY src/daemon/protocol.rs src/daemon/
+RUN cargo build --release --locked --manifest-path client/Cargo.toml
+
 FROM ${BASE_IMAGE}
 
 USER root
 
 RUN dnf install -y --setopt=install_weak_deps=False \
-            ca-certificates curl gh git gzip less make nodejs24 python3 tar tzdata uv && \
+            ca-certificates curl gh git gzip less make nodejs24 openssh-clients python3 tar \
+            tzdata uv && \
     dnf clean all
 
 COPY policy.yaml /etc/openshell/policy.yaml
@@ -23,3 +34,12 @@ ADD bashrc /sandbox/.bashrc
 
 # Claude Code explicitly doesn't support root installs, not worth working around
 RUN . /sandbox/.bashrc && curl -fsSL https://claude.ai/install.sh | bash
+
+# Last, so that changing them doesn't redo the installs above
+COPY --from=client /build/client/target/release/mbox /usr/local/bin/mbox
+COPY ssh_config /etc/ssh/ssh_config.d/50-mbox.conf
+COPY vms.md /etc/mbox/vms.md
+# Point the agents at the VM docs
+RUN mkdir -p /sandbox/.claude /sandbox/.codex && \
+    echo "This sandbox can create and manage VMs; see /etc/mbox/vms.md." | \
+        tee /sandbox/.claude/CLAUDE.md > /sandbox/.codex/AGENTS.md

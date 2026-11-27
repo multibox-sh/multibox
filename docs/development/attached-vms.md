@@ -295,8 +295,9 @@ into the sandbox and relay its stream.
      the token is hidden in the echoed command line. On the token's first
      use, the daemon looks up the id with `openshell sandbox get` and
      records it: while that sandbox exists, the name can't be reused.
-   - Transport: the daemon also listens on TCP `0.0.0.0:29348`
-     (`daemon.port`); if it can't bind, host VMs still work. A TCP client
+   - Transport: the daemon also listens on TCP `0.0.0.0:29348` (fixed,
+     since it's also in the sandbox policy); if it can't bind, host VMs
+     still work. A TCP client
      sends its token as a line by itself (at most 256 bytes, within 10 s)
      before the request, and nothing else is read until it checks out
      (sha256 compared in constant time). Sandboxes can't use `status` or
@@ -317,6 +318,47 @@ into the sandbox and relay its stream.
    - token and identity at `mbox sandbox create`
    - stopping and deleting VMs with the sandbox
    - the reconcile pass
+
+   **Done (2026-11-27).**
+   Tested end to end with a sandbox created from the new image (with
+   `openshell sandbox create --detach` and a hand-registered token):
+   `mbox vm list`/`create` inside it (through the `mbox-daemon` policy
+   entry), the ssh key generated on first use, `ssh fixture.mbox.test`,
+   `dnf install` and egress from the VM (still the host gvproxy), and the
+   VM and token deleted within a poll after `openshell sandbox delete`.
+   - Client (Q4, option 3): `client/`, a separate crate (its own
+     `[workspace]` and Cargo.lock) whose binary is `mbox` in the sandbox,
+     with `vm list|create|start|stop|restart|delete|ssh-proxy`. It shares
+     `src/daemon/protocol.rs` via `#[path]`, and depends only on anyhow,
+     clap, serde and serde_json. Its sources are embedded in the host mbox
+     as part of the image context, and a first Containerfile stage
+     (`FROM ${BASE_IMAGE} AS client`, Fedora's cargo) builds it; the
+     layers that use it come last, so changes don't redo the agent
+     installs. A cold build of that stage takes a few minutes. CI checks
+     the crate too.
+   - In the image: `/usr/local/bin/mbox`, `openssh-clients`, an ssh config
+     for `*.mbox.test` (ProxyCommand `mbox vm ssh-proxy`, no host key
+     checking), `/etc/mbox/vms.md` for the agent, pointed at from
+     `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. The client generates
+     `~/.ssh/id_ed25519` when it first creates a VM.
+   - Policy: `mbox_daemon` allows `/usr/local/bin/mbox` to
+     `host.openshell.internal:29348` with `protocol: tcp` and `tls: skip`.
+   - Reconcile: the daemon polls `openshell sandbox list` every 30 s (only
+     while any sandbox VM or token exists). Running VMs whose sandbox isn't
+     in the `Ready` phase are stopped. VMs whose sandbox id isn't listed
+     are stopped and deleted, and so are their tokens. A token never
+     used is kept for a day unless a sandbox has its name (`sandbox create`
+     may still be running). A failed list does nothing. Caveat: if
+     `openshell` starts talking to a different gateway, every sandbox looks
+     gone.
+   - **Any phase but `Ready` stops the sandbox's VMs.** VMs take a lot of
+     memory, and OpenShell leaves sandboxes in states they never get out
+     of: a `Completed` sandbox (main process exited) can do nothing more,
+     even with its containers still up, and an `Error` one has to be
+     started again. A gateway hiccup could stop VMs needlessly, but they
+     are just started again (by `ssh` or `mbox vm start`). Tested by
+     posing as an `Error` sandbox: its VM was stopped at the next poll.
+     Revisit if specific cases turn out to need otherwise.
 3. Networking: gvproxy in the sandbox, with the daemon relaying the VM's
    stream to it (Q7).
 4. Future work: snapshot and restore.

@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::argv;
-use crate::config::Config;
-use crate::daemon::protocol::DEFAULT_PORT;
+use crate::daemon::protocol::DAEMON_PORT;
 use crate::daemon::registry;
 use crate::exec::{Argv, command, echo, find_exe, hold, run};
 use crate::image::{ENTRYPOINT, ensure_image};
@@ -169,11 +168,9 @@ pub fn create_sandbox(spec: &Spec, kitty_shell_window: bool) -> Result<i32> {
     let image = ensure_image(&spec.project)?;
     let identity = git_identity()?;
     let dirs = Dirs::from_env()?;
-    let port = u16::try_from(Config::load(&dirs)?.get_u64("daemon.port", DEFAULT_PORT.into())?)
-        .context("daemon.port is out of range")?;
     // The registry is on disk, so the daemon needn't be running for this.
     let daemon = DaemonAccess {
-        port,
+        port: DAEMON_PORT,
         token: registry::register(&dirs, &spec.name())?,
     };
     let args = create_argv(&openshell, spec, &image, &identity, &daemon)?;

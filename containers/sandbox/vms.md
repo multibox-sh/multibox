@@ -1,0 +1,34 @@
+# Virtual machines
+
+This sandbox can create its own VMs, e.g. as test fixtures for software
+that manages machines over ssh. Manage them with `mbox vm`:
+
+```sh
+mbox vm list                         # this sandbox's VMs
+mbox vm create -i rhel-10.2 test1    # create and start a VM named test1
+ssh test1.mbox.test                  # user 'mbox', passwordless sudo
+mbox vm stop test1
+mbox vm start test1
+mbox vm restart test1
+mbox vm delete test1
+```
+
+- Images are set up by the user on the host; `rhel-10.2` is the usual
+  one. Ask the user if you need another.
+- A new VM takes a minute or two to boot and run cloud-init (which also
+  registers it with Red Hat, so `dnf install` works). `ssh` waits for the
+  VM to accept connections, starting it first if it is stopped.
+- The VM gets a fresh ssh host key each time it's created; host key
+  checking is off for `*.mbox.test`.
+- **Don't reboot from inside the VM**: the VM may just stop. Use
+  `mbox vm restart <name>` instead.
+- **VMs may be stopped without warning** (e.g. when the host restarts the
+  VM service). If `ssh` or a command fails because a VM is stopped, start
+  it again with `mbox vm start <name>` (or just `ssh`, which starts it).
+  Disks are kept, so what you installed is still there.
+- Limits: a few VMs per sandbox (3 by default), with limits on memory
+  (VMs have 4 GiB each, 8 GiB total by default) and disk. Delete VMs you
+  no longer need.
+- VMs are stopped when this sandbox stops, and deleted when it is deleted.
+- Your ssh key (`~/.ssh/id_ed25519`, generated on first use) is authorized
+  in VMs you create.

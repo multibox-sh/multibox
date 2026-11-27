@@ -25,8 +25,9 @@ const MAX_LINE: u64 = 64 * 1024;
 /// Tokens are 64 hex digits; allow some slack, but not much, since the
 /// token line is read from anyone who can reach the port.
 const MAX_TOKEN_LINE: u64 = 256;
-/// The daemon's TCP port, unless `daemon.port` is set in multibox.toml.
-pub const DEFAULT_PORT: u16 = 29348;
+/// The daemon's TCP port. (It's also in the sandbox's network policy,
+/// `containers/sandbox/policy.yaml`.)
+pub const DAEMON_PORT: u16 = 29348;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Envelope {

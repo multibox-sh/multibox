@@ -1,0 +1,7 @@
+# VMs this sandbox creates with 'mbox vm create' (see /etc/mbox/vms.md)
+Host *.mbox.test
+    User mbox
+    ProxyCommand /usr/local/bin/mbox vm ssh-proxy %h %p
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    LogLevel ERROR

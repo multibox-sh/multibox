@@ -4,7 +4,7 @@
 //! has a reaper thread that waits for its process to exit and then forgets the
 //! VM, so the table of running VMs is always the truth.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -22,6 +22,7 @@ use super::{
 use crate::config::Config;
 use crate::daemon::protocol::{Created, VmInfo};
 use crate::daemon::{log, registry};
+use crate::openshell;
 use crate::paths::{Dirs, now};
 use crate::vmimage;
 
@@ -532,6 +533,69 @@ impl Manager {
         }
     }
 
+    /// Whether anything belongs to sandboxes, so [`Manager::reconcile`]
+    /// has work to do.
+    pub fn has_sandbox_state(&self) -> Result<bool> {
+        Ok(!registry::all(&self.dirs)?.is_empty()
+            || records(&self.dirs)?.iter().any(|r| r.owner.is_some()))
+    }
+
+    /// Given every sandbox that exists: stop the VMs of sandboxes that
+    /// aren't Ready, and delete the VMs and registrations of sandboxes that
+    /// are gone.
+    ///
+    /// Any phase but Ready stops VMs, since VMs take a lot of memory and
+    /// OpenShell can leave sandboxes in states they never leave: a
+    /// Completed sandbox can't do anything more, and an Error one has to
+    /// be started again. Only deleting the sandbox deletes its VMs.
+    pub fn reconcile(&self, sandboxes: &[openshell::Sandbox]) -> Result<()> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let to_stop = to_stop(&self.running.lock().unwrap(), sandboxes);
+        std::thread::scope(|s| {
+            for (slug, vm, phase) in &to_stop {
+                s.spawn(move || {
+                    let lock = self.op_lock(slug);
+                    let _guard = lock.lock().unwrap();
+                    // Only if it's still the same run of the VM.
+                    if self.running(slug).is_some_and(|v| Arc::ptr_eq(&v, vm)) {
+                        let phase = if phase.is_empty() { "unknown" } else { phase };
+                        log!("{slug}: its sandbox isn't Ready (phase {phase}); stopping it");
+                        stop_vm(slug, vm);
+                    }
+                });
+            }
+        });
+
+        let ids: HashSet<&str> = sandboxes.iter().map(|s| s.id.as_str()).collect();
+        let names: HashSet<&str> = sandboxes.iter().map(|s| s.name.as_str()).collect();
+        let gone = |rec: &VmRecord| {
+            rec.owner
+                .as_ref()
+                .is_some_and(|o| !ids.contains(o.sandbox_id.as_str()))
+        };
+        for rec in records(&self.dirs)?.iter().filter(|r| gone(r)) {
+            let lock = self.op_lock(&rec.slug);
+            let _guard = lock.lock().unwrap();
+            // It may have been replaced (by a new sandbox's VM) meanwhile.
+            if !find_record(&self.dirs, &rec.slug)?.is_some_and(|r| gone(&r)) {
+                continue;
+            }
+            log!("{}: its sandbox is gone; deleting it", rec.slug);
+            if let Err(e) = self.delete_locked(&rec.slug) {
+                log!("{}: {e:#}", rec.slug);
+            }
+        }
+        for reg in registry::all(&self.dirs)? {
+            if registry::is_gone(&reg, &ids, &names) {
+                log!("Sandbox {} is gone; removing its token", reg.name);
+                registry::remove(&self.dirs, &reg.name)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Stop every VM (in parallel), and refuse to start any more.
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
@@ -551,6 +615,28 @@ impl Manager {
             }
         });
     }
+}
+
+/// The running VMs (with their sandbox's phase) whose sandbox exists but
+/// isn't Ready.
+fn to_stop(
+    running: &HashMap<String, Arc<RunningVm>>,
+    sandboxes: &[openshell::Sandbox],
+) -> Vec<(String, Arc<RunningVm>, String)> {
+    let not_ready: HashMap<&str, &str> = sandboxes
+        .iter()
+        .filter(|s| !s.is_ready())
+        .map(|s| (s.id.as_str(), s.phase.as_str()))
+        .collect();
+    let mut vms: Vec<_> = running
+        .iter()
+        .filter_map(|(slug, vm)| {
+            let phase = not_ready.get(vm.owner_id.as_deref()?)?;
+            Some((slug.clone(), vm.clone(), phase.to_string()))
+        })
+        .collect();
+    vms.sort_by(|a, b| a.0.cmp(&b.0));
+    vms
 }
 
 /// REST Stop, then SIGKILL if the guest doesn't shut down in time (SIGTERM
@@ -663,6 +749,75 @@ mod tests {
         // Deleting from a sandbox only reaches its own VMs.
         assert!(mgr.delete(&sbx, "old", &|_| {}).is_err());
         assert!(mgr.dirs.vm("old.mcp-a").exists());
+    }
+
+    #[test]
+    fn reconciles() {
+        let (_tmp, dirs) = test_dirs();
+        for r in [
+            rec("vm.mcp-a", Some("id-1")),
+            rec("old.mcp-a", Some("id-0")),
+            rec("host-vm", None),
+        ] {
+            fs::create_dir_all(dirs.vm(&r.slug)).unwrap();
+            write_record(&dirs, &r).unwrap();
+        }
+        let token = registry::register(&dirs, "mcp-gone").unwrap();
+        let mgr = Manager::new(dirs.clone());
+        assert!(mgr.has_sandbox_state().unwrap());
+        let live = [openshell::Sandbox {
+            id: "id-1".into(),
+            name: "mcp-a".into(),
+            ..Default::default()
+        }];
+        mgr.reconcile(&live).unwrap();
+        assert!(dirs.vm("vm.mcp-a").exists());
+        assert!(!dirs.vm("old.mcp-a").exists());
+        assert!(dirs.vm("host-vm").exists());
+        // An unused registration is kept for a while.
+        assert!(registry::find(&dirs, &token).unwrap().is_some());
+    }
+
+    #[test]
+    fn stops_vms_of_sandboxes_not_ready() {
+        let fake = |id: Option<&str>| {
+            Arc::new(RunningVm {
+                pid: 0,
+                stopper: machine::Stopper::Krunkit { rest_port: 0 },
+                owner_id: id.map(Into::into),
+                exited: Mutex::new(false),
+                cond: Condvar::new(),
+            })
+        };
+        let running = HashMap::from([
+            ("a.ready".to_string(), fake(Some("id-ready"))),
+            ("b.error".to_string(), fake(Some("id-error"))),
+            ("c.completed".to_string(), fake(Some("id-completed"))),
+            ("d.gone".to_string(), fake(Some("id-gone"))),
+            ("host".to_string(), fake(None)),
+        ]);
+        let sandbox = |id: &str, phase: &str| openshell::Sandbox {
+            id: id.into(),
+            phase: phase.into(),
+            ..Default::default()
+        };
+        let sandboxes = [
+            sandbox("id-ready", "Ready"),
+            sandbox("id-error", "Error"),
+            sandbox("id-completed", "Completed"),
+        ];
+        let stopped: Vec<(String, String)> = to_stop(&running, &sandboxes)
+            .into_iter()
+            .map(|(slug, _, phase)| (slug, phase))
+            .collect();
+        // Gone sandboxes' VMs are deleted instead (which stops them).
+        assert_eq!(
+            stopped,
+            [
+                ("b.error".to_string(), "Error".to_string()),
+                ("c.completed".to_string(), "Completed".to_string())
+            ]
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! remembers it: while a sandbox with that name exists, OpenShell won't let
 //! the name be reused, and a new sandbox with the name gets a new token.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -86,20 +87,10 @@ pub fn register(dirs: &Dirs, name: &str) -> Result<String> {
 /// The registration `token` belongs to, if any.
 pub fn find(dirs: &Dirs, token: &str) -> Result<Option<Registration>> {
     let wanted = hash(token);
-    let entries = match std::fs::read_dir(dir(dirs)) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).context("Can't read the sandbox registry"),
-    };
+    // Check every registration, so the time doesn't depend on which matched.
     let mut found = None;
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension().is_none_or(|e| e != "json") {
-            continue;
-        }
-        if let Some(reg) = read_json::<Registration>(&path)?
-            && constant_time_eq(reg.token_sha256.as_bytes(), wanted.as_bytes())
-        {
+    for reg in all(dirs)? {
+        if constant_time_eq(reg.token_sha256.as_bytes(), wanted.as_bytes()) {
             found = Some(reg);
         }
     }
@@ -122,6 +113,48 @@ pub fn authenticate(dirs: &Dirs, token: &str) -> Result<Option<Sandbox>> {
         }
     };
     Ok(Some(Sandbox { name: reg.name, id }))
+}
+
+/// How long a registration that was never used is kept, if no sandbox
+/// has its name: `sandbox create` may have failed.
+const UNUSED_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// All registrations.
+pub fn all(dirs: &Dirs) -> Result<Vec<Registration>> {
+    let entries = match std::fs::read_dir(dir(dirs)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e).context("Can't read the sandbox registry"),
+    };
+    let mut regs = vec![];
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json")
+            && let Some(reg) = read_json::<Registration>(&path)?
+        {
+            regs.push(reg);
+        }
+    }
+    Ok(regs)
+}
+
+/// Whether `reg` belongs to a sandbox that no longer exists, given the
+/// ids and names of all existing sandboxes.
+pub fn is_gone(reg: &Registration, ids: &HashSet<&str>, names: &HashSet<&str>) -> bool {
+    match &reg.sandbox_id {
+        Some(id) => !ids.contains(id.as_str()),
+        None => {
+            let old = humantime::parse_rfc3339(&reg.created)
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_none_or(|age| age > UNUSED_LIFETIME);
+            old && !names.contains(reg.name.as_str())
+        }
+    }
+}
+
+pub fn remove(dirs: &Dirs, name: &str) -> Result<()> {
+    std::fs::remove_file(path(dirs, name)).context("Can't remove a sandbox registration")
 }
 
 /// The OpenShell id of sandbox `name`.
@@ -181,6 +214,27 @@ mod tests {
             })
         );
         assert_eq!(authenticate(&dirs, "nope").unwrap(), None);
+    }
+
+    #[test]
+    fn gone() {
+        let reg = |id: Option<&str>, created: &str| Registration {
+            name: "mcp-a".into(),
+            token_sha256: String::new(),
+            created: created.into(),
+            sandbox_id: id.map(Into::into),
+        };
+        let ids = HashSet::from(["id-1"]);
+        let none = HashSet::new();
+        let names = HashSet::from(["mcp-a"]);
+        assert!(!is_gone(&reg(Some("id-1"), &now()), &ids, &none));
+        assert!(is_gone(&reg(Some("id-0"), &now()), &ids, &names));
+        // Unused: kept a while (sandbox create may still be running), and
+        // while a sandbox has the name.
+        assert!(!is_gone(&reg(None, &now()), &ids, &none));
+        assert!(!is_gone(&reg(None, "2020-01-01T00:00:00Z"), &ids, &names));
+        assert!(is_gone(&reg(None, "2020-01-01T00:00:00Z"), &ids, &none));
+        assert_eq!(all(&test_dirs().1).unwrap(), vec![]);
     }
 
     #[test]

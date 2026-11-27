@@ -24,12 +24,30 @@ macro_rules! context_file {
     };
 }
 
-/// The build context for the sandbox image.
+/// A file from elsewhere in the repository, at the same path in the context.
+macro_rules! repo_file {
+    ($name:literal) => {
+        ContextFile {
+            name: $name,
+            contents: include_str!(concat!("../", $name)),
+            mode: 0o644,
+        }
+    };
+}
+
+/// The build context for the sandbox image. It includes the sources of the
+/// in-sandbox client (`client/`), which the Containerfile builds.
 pub const CONTEXT: &[ContextFile] = &[
     context_file!("Containerfile", 0o644),
     context_file!("bashrc", 0o644),
     context_file!("entrypoint.sh", 0o755),
     context_file!("policy.yaml", 0o644),
+    context_file!("ssh_config", 0o644),
+    context_file!("vms.md", 0o644),
+    repo_file!("client/Cargo.toml"),
+    repo_file!("client/Cargo.lock"),
+    repo_file!("client/src/main.rs"),
+    repo_file!("src/daemon/protocol.rs"),
 ];
 
 /// Path of the entrypoint inside the image.
@@ -63,6 +81,9 @@ fn write_context(dir: &Path, files: &[ContextFile]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     for f in files {
         let path = dir.join(f.name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         std::fs::write(&path, f.contents)
             .with_context(|| format!("Can't write {}", path.display()))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(f.mode))?;
@@ -151,5 +172,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(ep.permissions().mode() & 0o777, 0o755);
         assert!(dir.path().join("Containerfile").exists());
+        assert!(dir.path().join("client/src/main.rs").exists());
     }
 }

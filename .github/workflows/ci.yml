@@ -19,3 +19,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # The in-sandbox client is a separate crate (built in the sandbox image)
+      - run: cargo fmt --check --manifest-path client/Cargo.toml
+      - run: cargo clippy --all-targets --manifest-path client/Cargo.toml -- -D warnings
+      - run: cargo test --manifest-path client/Cargo.toml
