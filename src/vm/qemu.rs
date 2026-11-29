@@ -157,6 +157,25 @@ pub fn command(spec: &Spec) -> Result<VmCommand> {
             format!("file={},if=virtio,format=raw,readonly=on", spec.path(ISO))
         ]);
     }
+    for (n, disk) in spec.attached.iter().enumerate() {
+        let id = format!("attached{n}");
+        let mut device = format!("virtio-blk-pci,drive={id}");
+        if let Some(serial) = &disk.serial {
+            device.push_str(&format!(",serial={serial}"));
+        }
+        args.extend(argv![
+            "-drive",
+            format!(
+                "if=none,id={id},file={},format=raw,readonly=on",
+                disk.path.display()
+            ),
+            "-device",
+            device,
+            "-smbios",
+            // qemu's option syntax doubles commas.
+            format!("type=11,value={}", disk.oem_string.replace(',', ",,")),
+        ]);
+    }
     args.extend(argv![
         "-netdev",
         format!("stream,id=net0,server=off,addr.type=fd,addr.str={NET_FD}"),

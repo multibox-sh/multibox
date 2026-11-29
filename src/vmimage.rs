@@ -36,6 +36,10 @@ pub struct ImageFile {
     /// `x86_64` or `aarch64`.
     pub arch: String,
     pub imported: String,
+    /// Experimental: imported in place (`vmimage import-attached`); the
+    /// data is here, not in the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_place: Option<PathBuf>,
 }
 
 fn default_os() -> String {
@@ -63,7 +67,10 @@ impl ImageFile {
     }
 
     pub fn path(&self, dirs: &Dirs) -> PathBuf {
-        dirs.images().join(&self.sha256).join(&self.file)
+        match &self.in_place {
+            Some(path) => path.clone(),
+            None => dirs.images().join(&self.sha256).join(&self.file),
+        }
     }
 }
 
@@ -205,6 +212,7 @@ fn store(dirs: &Dirs, src: &Path, take: bool) -> Result<ImageFile> {
         version: info.version,
         arch: info.arch,
         imported: now(),
+        in_place: None,
     };
     let dest = image.path(dirs);
     if dest.exists() {
@@ -348,7 +356,9 @@ pub fn prune(dirs: &Dirs, config: &Config) -> Result<()> {
     let configured: HashSet<String> = config.vmimage_names().into_iter().collect();
     let mut referenced: HashSet<String> = vm::records(dirs)?
         .into_iter()
-        .map(|v| v.image.sha256)
+        .flat_map(|v| {
+            std::iter::once(v.image.sha256).chain(v.attached.into_iter().map(|a| a.image.sha256))
+        })
         .collect();
 
     for entry in &entries {
@@ -380,17 +390,96 @@ pub fn prune(dirs: &Dirs, config: &Config) -> Result<()> {
 
 /// Where the raw version of `image` is (or will be).
 fn raw_target(dirs: &Dirs, image: &ImageFile) -> PathBuf {
-    let path = image.path(dirs);
     if image.format == "raw" {
-        return path;
+        return image.path(dirs);
     }
     let stem = image.file.strip_suffix(".qcow2").unwrap_or(&image.file);
-    path.with_file_name(format!("{stem}.raw"))
+    // In the store, even for an image imported in place.
+    dirs.images()
+        .join(&image.sha256)
+        .join(format!("{stem}.raw"))
 }
 
 /// Whether [`raw_path`] has nothing to convert.
 pub fn raw_path_exists(dirs: &Dirs, image: &ImageFile) -> bool {
     raw_target(dirs, image).exists()
+}
+
+/// Experimental: import the images attached to this VM (see
+/// [`crate::vm::attach`]) in place, from their descriptions in `creds`
+/// (`/run/credentials/@system`, normally). Images already imported are
+/// skipped, so this can be run again.
+pub fn import_attached(dirs: &Dirs, creds: &Path) -> Result<()> {
+    use crate::vm::attach::{CREDENTIAL_PREFIX, parse_description};
+    let entries = match fs::read_dir(creds) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => bail!(
+            "Can't read {} (only root can); copy the mbox.image.* files from it to a \
+             directory you can read and give that instead",
+            creds.display()
+        ),
+        Err(e) => return Err(e).with_context(|| format!("Can't read {}", creds.display())),
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .iter()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(CREDENTIAL_PREFIX)
+        })
+        .map(|e| e.path())
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        bail!(
+            "No attached images described in {}; was this VM created with --attach-image?",
+            creds.display()
+        );
+    }
+    let mut config = Config::load(dirs)?;
+    for path in paths {
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("Can't read {}", path.display()))?;
+        let d = parse_description(&text)?;
+        if !is_valid_name(&d.name) || !is_sha256(&d.sha256) {
+            bail!("Bad attached image description '{}'", text.trim());
+        }
+        let info = parse_basename(&d.file)?;
+        if let Some(existing) = config.vmimage(&d.name) {
+            match current_file(dirs, &d.name)? {
+                Some(f) if f.sha256 == d.sha256 => {
+                    eprintln!("Image '{}' is already imported", d.name);
+                    continue;
+                }
+                _ => bail!(
+                    "There's already an image '{}' ({}); delete it first",
+                    d.name,
+                    existing.description
+                ),
+            }
+        }
+        let image = ImageFile {
+            sha256: d.sha256,
+            os: info.os.into(),
+            file: d.file,
+            format: info.format,
+            version: info.version,
+            arch: info.arch,
+            imported: now(),
+            in_place: Some(PathBuf::from(&d.device)),
+        };
+        write_json(&pointer_path(dirs, &d.name), &image)?;
+        config.set_vmimage(
+            &d.name,
+            &VmImageConfig {
+                description: image.default_description(),
+                os: image.os.clone(),
+            },
+        );
+        config.save()?;
+        eprintln!("Imported image '{}' in place ({})", d.name, d.device);
+    }
+    prune(dirs, &config)
 }
 
 /// The size of the disk `image` holds, in bytes.
@@ -424,7 +513,9 @@ pub fn raw_path(dirs: &Dirs, image: &ImageFile) -> Result<PathBuf> {
     }
     let qemu_img = crate::exec::find_exe("qemu-img")
         .context("qemu-img is needed to convert images to raw (brew install qemu)")?;
-    let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    let dir = raw.parent().unwrap();
+    fs::create_dir_all(dir).with_context(|| format!("Can't create {}", dir.display()))?;
+    let tmp = tempfile::NamedTempFile::new_in(dir)?;
     crate::exec::run(&crate::argv![
         qemu_img,
         "convert",
@@ -483,6 +574,55 @@ mod tests {
         ] {
             assert!(parse_basename(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn imports_attached() {
+        let (tmp, dirs) = test_dirs();
+        let creds = tmp.path().join("creds");
+        fs::create_dir(&creds).unwrap();
+        assert!(import_attached(&dirs, &creds).is_err());
+        let file = format!(
+            "Fedora-Cloud-Base-Generic-45-1.4.{}.qcow2",
+            std::env::consts::ARCH
+        );
+        let sha = "ab".repeat(32);
+        fs::write(
+            creds.join("mbox.image.0"),
+            format!("device=/dev/vdb name=fedora-45 sha256={sha} file={file}"),
+        )
+        .unwrap();
+        fs::write(creds.join("other"), "ignored").unwrap();
+        import_attached(&dirs, &creds).unwrap();
+        let image = current_file(&dirs, "fedora-45").unwrap().unwrap();
+        assert_eq!(image.path(&dirs), Path::new("/dev/vdb"));
+        assert_eq!(
+            (image.os.as_str(), image.format.as_str()),
+            ("fedora", "qcow2")
+        );
+        assert_eq!(image.sha256, sha);
+        assert_eq!(
+            Config::load(&dirs)
+                .unwrap()
+                .vmimage("fedora-45")
+                .unwrap()
+                .os,
+            "fedora"
+        );
+        // Again: already there.
+        import_attached(&dirs, &creds).unwrap();
+        // A different image under the same name.
+        fs::write(
+            creds.join("mbox.image.0"),
+            format!(
+                "device=/dev/vdb name=fedora-45 sha256={} file={file}",
+                "cd".repeat(32)
+            ),
+        )
+        .unwrap();
+        assert!(import_attached(&dirs, &creds).is_err());
+        // Deleting it leaves the device alone (there's nothing in the store).
+        delete(&dirs, "fedora-45").unwrap();
     }
 
     #[test]

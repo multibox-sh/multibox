@@ -28,7 +28,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::netrelay::{self, Gvproxy, Link};
-use super::{VmRecord, cloudinit, gvproxy, krunkit, process, qemu};
+use super::{VmRecord, attach, cloudinit, gvproxy, krunkit, process, qemu};
 use crate::daemon::log;
 use crate::exec::{Argv, command};
 use crate::paths::{Dirs, read_json, write_json};
@@ -75,6 +75,8 @@ pub struct Spec<'a> {
     pub cpus: u32,
     /// Enable nested virtualization (krunkit only).
     pub nested: bool,
+    /// Experimental: attached images.
+    pub attached: Vec<attach::Disk>,
 }
 
 impl Spec<'_> {
@@ -144,6 +146,7 @@ pub fn launch(dirs: &Dirs, rec: &VmRecord, link: Option<Arc<Link>>) -> Result<La
         memory_mib: rec.memory_mib,
         cpus: rec.cpus,
         nested: rec.nested,
+        attached: attach::disks(dirs, rec),
     })?;
 
     // A host VM gets a gvproxy here; a sandbox's VM uses one in the sandbox.

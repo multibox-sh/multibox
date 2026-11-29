@@ -73,6 +73,10 @@ enum VmCommand {
         /// Let the VM run VMs of its own (/dev/kvm), if the host supports it
         #[arg(long)]
         nested: bool,
+        /// Experimental: attach an image as an extra disk, for multibox in the
+        /// VM to import with 'vmimage import-attached' (repeatable)
+        #[arg(long, value_name = "IMAGE")]
+        attach_image: Vec<String>,
         /// Name of the VM (also its hostname)
         name: String,
     },
@@ -155,6 +159,7 @@ fn run(cmd: VmCommand) -> Result<()> {
             resources,
             disk_size,
             nested,
+            attach_image,
             name,
         } => {
             let ssh_key = ssh_public_key()?;
@@ -167,6 +172,7 @@ fn run(cmd: VmCommand) -> Result<()> {
                     cpus: resources.cpus,
                     disk_mib: disk_size,
                     nested,
+                    attach_images: attach_image,
                 },
             })?;
             println!("ssh {}", created.hostname);

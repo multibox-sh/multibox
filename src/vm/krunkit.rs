@@ -130,6 +130,16 @@ pub fn command(spec: &Spec) -> Result<VmCommand> {
         "--device",
         format!("virtio-blk,path={},format=raw", spec.path(DISK)),
     ];
+    // Right after the root disk, so that their device names don't depend
+    // on whether the ISO is there (see attach).
+    for disk in &spec.attached {
+        args.extend(argv![
+            "--device",
+            format!("virtio-blk,path={},format=raw", disk.path.display()),
+            "--oem-string",
+            &disk.oem_string,
+        ]);
+    }
     if spec.attach_iso {
         args.extend(argv![
             "--device",

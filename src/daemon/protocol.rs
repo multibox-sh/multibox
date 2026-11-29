@@ -135,6 +135,9 @@ pub struct VmOptions {
     /// Let the guest run VMs of its own (`/dev/kvm`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nested: bool,
+    /// Experimental: images to attach as extra disks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attach_images: Vec<String>,
 }
 
 /// Parse a size like `4096`, `512M`, `8G` or `1T` into MiB. A plain number

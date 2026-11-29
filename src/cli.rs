@@ -99,6 +99,10 @@ pub struct VmCreateArgs {
     /// Let the VM run VMs of its own (krunkit on an M3 or later, macOS 15 or later)
     #[arg(long)]
     pub nested: bool,
+    /// Experimental: attach an image as an extra disk, for multibox in the
+    /// VM to import with 'vmimage import-attached' (repeatable)
+    #[arg(long, value_name = "IMAGE")]
+    pub attach_image: Vec<String>,
 }
 
 impl VmCreateArgs {
@@ -108,6 +112,7 @@ impl VmCreateArgs {
             cpus: self.resources.cpus,
             disk_mib: self.disk_size,
             nested: self.nested,
+            attach_images: self.attach_image.clone(),
         }
     }
 }
@@ -159,6 +164,15 @@ pub enum VmimageCommand {
         take: bool,
         name: String,
         file: PathBuf,
+    },
+    /// Experimental: in a VM created with --attach-image, import the
+    /// attached images in place
+    ImportAttached {
+        /// Where the descriptions of the attached images are (readable
+        /// copies of the mbox.image.* files, which only root can read in
+        /// the original directory)
+        #[arg(long, default_value = "/run/credentials/@system")]
+        credentials: PathBuf,
     },
     /// List images
     List,
@@ -291,6 +305,7 @@ mod tests {
                 cpus: Some(4),
                 disk_mib: Some(40 * 1024),
                 nested: true,
+                attach_images: vec![],
             }
         );
         assert!(Cli::try_parse_from(["mbox", "vm", "create", "-i", "i", "-m", "8X", "v"]).is_err());

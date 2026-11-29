@@ -143,14 +143,19 @@ depends on the backend:
 The hash is a convenience rather than a necessity: hashing the attached
 Fedora qcow2 (570 MB) took 0.6 s in the guest.
 
-In-place import (`mbox vmimage import --in-place ...`):
+In-place import (`mbox vmimage import-attached`):
 
-- Registers a path without copying or moving it, and without putting it in
-  the sha256-keyed store. `prune` and `delete` never touch the file.
-- For attached images, it can take everything from the SMBIOS strings
-  (`mbox vmimage import --attached`, importing them all): device, name and
-  hash. Otherwise the name and OS have to be given, since the basename
-  (`vdb`) says nothing.
+- Registers the attached devices without copying them into the
+  sha256-keyed store (`in_place` in the image's pointer file). `prune` and
+  `delete` never touch the device.
+- Takes everything from the SMBIOS strings: device, name, hash, and the
+  original file name (which gives the OS, version and format). Only
+  attached images can be imported in place; a general `--in-place` for any
+  file wasn't needed.
+- The credentials in `/run/credentials/@system` are readable only by root,
+  so the setup script copies them somewhere readable and passes
+  `--credentials <dir>`. (The device itself is `root:disk` 0660 too, so the
+  setup script also has to give the `mbox` user access to it.)
 - The qemu backend's overlay can use the attached block device directly as its
   backing file (`backing_fmt=qcow2`, since the device holds the qcow2 bytes).
   `qemu-img` isn't in the Fedora Cloud image, so the setup script installs it.
@@ -372,10 +377,14 @@ fail in the sandbox for a few weeks.
    it's set. A host-level Fedora dev VM with nesting can now be created by
    hand. Still to come with features (step 5): the mirror's host as VM
    egress in sandbox policy, and the mirror in container builds.
-4. **`--attach-image`, the SMBIOS strings and in-place import.** At this point
-   the dev VM part can be prototyped from the host, without a sandbox: write a
-   first version of the setup script and confirm OpenShell and qemu-kvm run
-   in the dev VM (R4). This is where the remaining VM egress list gets found.
+4. ~~**`--attach-image`, the SMBIOS strings and in-place import.**~~ Done,
+   as experimental options (`vm create --attach-image`, `vmimage
+   import-attached`), kept in `src/vm/attach.rs` and a few hooks so they
+   can be taken out again if multibox-in-multibox doesn't need them after
+   all. Tried with krunkit and qemu on the host, and with an mbox built in
+   a Fedora 45 dev VM. Still to do from this step: a first version of the
+   setup script, confirming OpenShell and qemu-kvm run in the dev VM (R4),
+   and finding the remaining VM egress list.
 5. **Features**, with linux-mcp-server still hardcoded: generate today's
    Containerfile and policy from features, policy passed at create time, and
    check that the image and policy match what we have now. That's a good

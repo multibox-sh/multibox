@@ -16,9 +16,9 @@ use anyhow::{Context, Result, bail};
 use rustix::process::Pid;
 
 use super::{
-    Backend, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, ISO, Owner, VmRecord, check_resources, cloudinit,
-    find_record, machine, netrelay, random_mac, records, ssh_proxy, validate_key, validate_slug,
-    write_record,
+    Backend, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, ISO, Owner, VmRecord, attach, check_resources,
+    cloudinit, find_record, machine, netrelay, random_mac, records, ssh_proxy, validate_key,
+    validate_slug, write_record,
 };
 use crate::config::Config;
 use crate::daemon::protocol::{Created, NetVm, VmInfo, VmOptions, WATCH_INTERVAL, format_mib};
@@ -146,13 +146,15 @@ fn check_memory_limit(limits: &Limits, memory_mib: u64) -> Result<()> {
 }
 
 /// Disk space allocated to the files in a VM's directory. (Blocks shared
-/// with an image through an APFS clone are counted too.)
+/// with an image through an APFS clone are counted too, except for
+/// attached images.)
 fn disk_usage(dir: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
     fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| !attach::is_attached_file(&e.file_name().to_string_lossy()))
         .filter_map(|e| e.metadata().ok())
         .map(|m| m.blocks() * 512)
         .sum()
@@ -312,6 +314,7 @@ impl Manager {
         if options.nested {
             backend.check_nested()?;
         }
+        let attached = attach::resolve(dirs, &options.attach_images)?;
         let disk_size = options.disk_mib.map(|mib| mib << 20);
         if let Some(size) = disk_size {
             let image_size = vmimage::virtual_size(dirs, &image)?;
@@ -342,6 +345,7 @@ impl Manager {
             memory_mib,
             cpus,
             nested: options.nested,
+            attached,
         };
         {
             // The new record counts towards the quota from here on.
@@ -360,6 +364,7 @@ impl Manager {
             &cloudinit::user_data(name, ssh_key, &os),
         )
         .and_then(|()| backend.create_disk(dirs, &rec, disk_size, say))
+        .and_then(|()| attach::create_files(dirs, &rec))
         .and_then(|()| self.launch(&rec, say));
         if let Err(e) = result {
             bail!("{e:#}\nClean up with: mbox vm delete {name}");
@@ -886,6 +891,7 @@ mod tests {
                 version: "10.2".into(),
                 arch: "aarch64".into(),
                 imported: now(),
+                in_place: None,
             },
             backend: Backend::Krunkit,
             mac: None,
@@ -898,6 +904,7 @@ mod tests {
             memory_mib: DEFAULT_MEMORY_MIB,
             cpus: DEFAULT_CPUS,
             nested: false,
+            attached: vec![],
         }
     }
 

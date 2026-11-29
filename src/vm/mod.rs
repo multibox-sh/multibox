@@ -10,6 +10,7 @@
 //! (experimental) with `vm.backend = "qemu"` in multibox.toml. VMs
 //! currently only work on macOS.
 
+pub mod attach;
 pub mod cloudinit;
 mod gvproxy;
 mod krunkit;
@@ -178,6 +179,9 @@ pub struct VmRecord {
     /// The guest can run VMs of its own (krunkit only).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nested: bool,
+    /// Experimental: images attached as extra disks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached: Vec<attach::Attached>,
 }
 
 fn default_memory_mib() -> u64 {
@@ -381,6 +385,7 @@ pub(crate) mod tests {
             memory_mib: DEFAULT_MEMORY_MIB,
             cpus: DEFAULT_CPUS,
             nested: false,
+            attached: vec![],
         };
         super::write_record(dirs, &rec).unwrap();
     }
@@ -447,6 +452,7 @@ pub(crate) mod tests {
             version: "10.2".into(),
             arch: "aarch64".into(),
             imported: now(),
+            in_place: None,
         };
         write_record(&dirs, "b", "img", &image);
         write_record(&dirs, "a", "img", &image);

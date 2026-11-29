@@ -179,6 +179,9 @@ pub fn vmimage(cmd: &VmimageCommand) -> Result<i32> {
             file,
         } => vmimage::import(&dirs, name, description.as_deref(), file, *take)?,
         VmimageCommand::Update { take, name, file } => vmimage::update(&dirs, name, file, *take)?,
+        VmimageCommand::ImportAttached { credentials } => {
+            vmimage::import_attached(&dirs, credentials)?
+        }
         VmimageCommand::List => vmimage::list(&dirs)?,
         VmimageCommand::Delete { name } => vmimage::delete(&dirs, name)?,
     }
