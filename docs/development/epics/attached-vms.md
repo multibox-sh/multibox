@@ -101,7 +101,7 @@ policy, and they can't reach the host, the LAN or other VMs.
     being exfiltrated is a minor concern.
 - **A host-side RHEL repo proxy** (caching, registration on the host) is
   interesting but separate. See "Proxy for RHEL packages" in
-  [future-work.md](future-work.md).
+  [future-work.md](../future-work.md).
 
 ## Plan of work
 

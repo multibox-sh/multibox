@@ -18,7 +18,7 @@ output) and write a known_hosts file keyed by `<slug>.mbox.test`.
 Forward the control socket to VM's with a pre-minted credential that is
 scoped to that VM. The sandbox can only create its own vms (though they are
 visible to the host). When the sandbox is deleted, any VMs go with it.
-See [attached-vms.md](attached-vms.md) for the design questions.
+See [attached-vms.md](epics/attached-vms.md) for the design questions.
 
 ### Faster networking for attached VMs on macOS
 
@@ -27,7 +27,7 @@ into podman machine through podman's gvproxy and krunkit, then through
 OpenShell's supervisor, openshell-sandbox and the mbox relay. Outgoing
 traffic comes back out the same way. That's 12 passes through a userspace
 process and 3 gVisor stacks, against 8 and 1 on Linux. See
-[attached-vm-packet-path.html](attached-vm-packet-path.html) for the hop by
+[attached-vm-packet-path.html](epics/attached-vm-packet-path.html) for the hop by
 hop diagrams.
 
 First, measure throughput once step 4 works, on macOS and on Linux
