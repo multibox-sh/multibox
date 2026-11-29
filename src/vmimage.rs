@@ -24,6 +24,9 @@ use crate::vm;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageFile {
     pub sha256: String,
+    /// `rhel` or `fedora`.
+    #[serde(default = "default_os")]
+    pub os: String,
     /// Basename of the file within `images/<sha256>/`.
     pub file: String,
     /// `qcow2` or `raw`.
@@ -35,10 +38,28 @@ pub struct ImageFile {
     pub imported: String,
 }
 
+fn default_os() -> String {
+    "rhel".into()
+}
+
+/// The OS name for showing, e.g. `RHEL`.
+pub fn os_display_name(os: &str) -> &str {
+    match os {
+        "rhel" => "RHEL",
+        "fedora" => "Fedora",
+        other => other,
+    }
+}
+
 impl ImageFile {
     /// E.g. `RHEL 10.2 (aarch64)`.
     pub fn default_description(&self) -> String {
-        format!("RHEL {} ({})", self.version, self.arch)
+        format!(
+            "{} {} ({})",
+            os_display_name(&self.os),
+            self.version,
+            self.arch
+        )
     }
 
     pub fn path(&self, dirs: &Dirs) -> PathBuf {
@@ -55,12 +76,17 @@ pub struct ImageInfo {
     pub format: String,
 }
 
-/// Parse a Red Hat KVM guest image name, e.g. `rhel-10.2-aarch64-kvm.qcow2`.
+const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
+
+/// Parse an image's basename: a Red Hat KVM guest image, e.g.
+/// `rhel-10.2-aarch64-kvm.qcow2`, or a Fedora Cloud image, e.g.
+/// `Fedora-Cloud-Base-Generic-45-1.4.aarch64.qcow2`.
 pub fn parse_basename(basename: &str) -> Result<ImageInfo> {
     let explain = || {
         format!(
             "Can't tell the image type from '{basename}'; expected a RHEL KVM guest image \
-             named like rhel-10.2-aarch64-kvm.qcow2"
+             named like rhel-10.2-aarch64-kvm.qcow2, or a Fedora Cloud image named like \
+             Fedora-Cloud-Base-Generic-45-1.4.aarch64.qcow2"
         )
     };
     let (stem, format) = if let Some(stem) = basename.strip_suffix(".qcow2") {
@@ -70,17 +96,35 @@ pub fn parse_basename(basename: &str) -> Result<ImageInfo> {
     } else {
         bail!(explain());
     };
-    let mut parts = stem.strip_prefix("rhel-").with_context(explain)?.split('-');
-    let version = parts.next().unwrap_or_default();
-    let arch = parts.next().unwrap_or_default();
-    let valid_version = version
-        .split_once('.')
-        .is_some_and(|(a, b)| is_digits(a) && is_digits(b));
-    if !valid_version || !["x86_64", "aarch64"].contains(&arch) {
+    let (os, version, arch) = if let Some(rest) = stem.strip_prefix("rhel-") {
+        let mut parts = rest.split('-');
+        let version = parts.next().unwrap_or_default();
+        let arch = parts.next().unwrap_or_default();
+        let valid_version = version
+            .split_once('.')
+            .is_some_and(|(a, b)| is_digits(a) && is_digits(b));
+        if !valid_version {
+            bail!(explain());
+        }
+        ("rhel", version, arch)
+    } else if let Some(rest) = stem.strip_prefix("Fedora-Cloud-Base-Generic-") {
+        // <version>-<respin>.<arch>
+        let (release, arch) = rest.rsplit_once('.').with_context(explain)?;
+        let version = release.split('-').next().unwrap_or_default();
+        ("fedora", version, arch)
+    } else if let Some(rest) = stem.strip_prefix("Fedora-Cloud-Base-Generic.") {
+        // Fedora 40 and 41: <arch>-<version>-<respin>
+        let mut parts = rest.split('-');
+        let arch = parts.next().unwrap_or_default();
+        ("fedora", parts.next().unwrap_or_default(), arch)
+    } else {
+        bail!(explain());
+    };
+    if (os == "fedora" && !is_digits(version)) || !ARCHES.contains(&arch) {
         bail!(explain());
     }
     Ok(ImageInfo {
-        os: "rhel",
+        os,
         version: version.into(),
         arch: arch.into(),
         format: format.into(),
@@ -155,6 +199,7 @@ fn store(dirs: &Dirs, src: &Path, take: bool) -> Result<ImageFile> {
     let sha256 = sha256_file(src)?;
     let image = ImageFile {
         sha256,
+        os: info.os.into(),
         file: basename,
         format: info.format,
         version: info.version,
@@ -216,7 +261,7 @@ pub fn import(
             description: description
                 .map(str::to_string)
                 .unwrap_or_else(|| image.default_description()),
-            os: "rhel".into(),
+            os: image.os.clone(),
         },
     );
     config.save()?;
@@ -226,8 +271,17 @@ pub fn import(
 
 pub fn update(dirs: &Dirs, name: &str, src: &Path, take: bool) -> Result<()> {
     let config = Config::load(dirs)?;
-    if config.vmimage(name).is_none() {
+    let Some(image_config) = config.vmimage(name) else {
         bail!("No image '{name}'; use 'mbox vmimage import' to add it");
+    };
+    let os = parse_basename(&src.file_name().unwrap_or_default().to_string_lossy())?.os;
+    if os != image_config.os {
+        bail!(
+            "Image '{name}' is {}, but {} is {}",
+            os_display_name(&image_config.os),
+            src.display(),
+            os_display_name(os)
+        );
     }
     let image = store(dirs, src, take)?;
     if current_file(dirs, name)?.is_some_and(|old| old.sha256 == image.sha256) {
@@ -404,10 +458,27 @@ mod tests {
         );
         let raw = parse_basename("rhel-9.8-x86_64.raw").unwrap();
         assert_eq!((raw.version.as_str(), raw.format.as_str()), ("9.8", "raw"));
+        assert_eq!(
+            parse_basename("Fedora-Cloud-Base-Generic-45-1.4.aarch64.qcow2").unwrap(),
+            ImageInfo {
+                os: "fedora",
+                version: "45".into(),
+                arch: "aarch64".into(),
+                format: "qcow2".into()
+            }
+        );
+        let f41 = parse_basename("Fedora-Cloud-Base-Generic.x86_64-41-1.4.qcow2").unwrap();
+        assert_eq!(
+            (f41.os, f41.version.as_str(), f41.arch.as_str()),
+            ("fedora", "41", "x86_64")
+        );
         for bad in [
             "rhel-10-aarch64-kvm.qcow2",
             "rhel-10.2-ppc64le-kvm.qcow2",
             "Fedora-Cloud-Base-43.aarch64.qcow2",
+            "Fedora-Cloud-Base-Generic-45-1.4.ppc64le.qcow2",
+            "Fedora-Cloud-Base-Generic-rawhide.aarch64.qcow2",
+            "Fedora-Cloud-Base-UEFI-UKI-45-1.4.aarch64.qcow2",
             "rhel-10.2-aarch64-kvm.img",
         ] {
             assert!(parse_basename(bad).is_err(), "{bad}");
@@ -473,6 +544,27 @@ mod tests {
         delete(&dirs, "rhel-10").unwrap();
         assert!(current_file(&dirs, "rhel-10").unwrap().is_none());
         assert_eq!(data_dirs(&dirs), [first.sha256]);
+
+        // An image can't be updated to another OS.
+        let fedora = tmp.path().join(format!(
+            "Fedora-Cloud-Base-Generic-45-1.4.{}.qcow2",
+            std::env::consts::ARCH
+        ));
+        fs::write(&fedora, "f").unwrap();
+        import(&dirs, "rhel-10", None, &src, false).unwrap();
+        assert!(update(&dirs, "rhel-10", &fedora, false).is_err());
+        import(&dirs, "fedora-45", None, &fedora, false).unwrap();
+        let config = Config::load(&dirs).unwrap();
+        let image = config.vmimage("fedora-45").unwrap();
+        assert_eq!(
+            (image.os.as_str(), image.description.as_str()),
+            (
+                "fedora",
+                format!("Fedora 45 ({})", std::env::consts::ARCH).as_str()
+            )
+        );
+        delete(&dirs, "rhel-10").unwrap();
+        delete(&dirs, "fedora-45").unwrap();
 
         fs::remove_dir_all(dirs.vm("keep")).unwrap();
         prune(&dirs, &Config::load(&dirs).unwrap()).unwrap();

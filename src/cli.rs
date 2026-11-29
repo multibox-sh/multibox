@@ -137,17 +137,19 @@ pub enum DaemonCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum VmimageCommand {
-    /// Add a new image from a downloaded RHEL KVM guest image
+    /// Add a new image from a downloaded RHEL KVM guest image or Fedora
+    /// Cloud (Generic) image
     Import {
-        /// Description of the image [default: e.g. "RHEL 10.2 (aarch64)"]
+        /// Description of the image [default: e.g. "RHEL 10.2 (aarch64)" or "Fedora 45 (aarch64)"]
         #[arg(short, long)]
         description: Option<String>,
         /// Move the file into multibox's storage instead of copying it
         #[arg(long)]
         take: bool,
-        /// Name for the image, e.g. rhel-10.2
+        /// Name for the image, e.g. rhel-10.2 or fedora-45
         name: String,
-        /// Image file, e.g. rhel-10.2-aarch64-kvm.qcow2
+        /// Image file, e.g. rhel-10.2-aarch64-kvm.qcow2 or
+        /// Fedora-Cloud-Base-Generic-45-1.4.aarch64.qcow2
         file: PathBuf,
     },
     /// Point an existing image at a new file

@@ -367,8 +367,11 @@ fail in the sandbox for a few weeks.
 2. ~~**VM creation options**: memory, CPUs, disk size, `--nested`.~~ Done:
    `vm create --memory/--cpus/--disk-size/--nested` and `vm set
    --memory/--cpus [--restart]`, on the host and in sandboxes (protocol 4).
-3. **The Fedora image type and mirror config.** With 1 and 2, a host-level
-   Fedora dev VM with nesting can be created by hand.
+3. ~~**The Fedora image type and mirror config.**~~ Done: `vmimage import`
+   recognizes Fedora Cloud images, and Fedora VMs use `fedora.mirror` when
+   it's set. A host-level Fedora dev VM with nesting can now be created by
+   hand. Still to come with features (step 5): the mirror's host as VM
+   egress in sandbox policy, and the mirror in container builds.
 4. **`--attach-image`, the SMBIOS strings and in-place import.** At this point
    the dev VM part can be prototyped from the host, without a sandbox: write a
    first version of the setup script and confirm OpenShell and qemu-kvm run

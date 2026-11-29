@@ -164,6 +164,20 @@ mbox vm restart my-test   # rebooting inside a krunkit VM stops it
 mbox vm delete my-test
 ```
 
+VMs can also be Fedora, from the Fedora Cloud "Generic" qcow2 image
+(https://fedoraproject.org/cloud/download, the aarch64 one on Apple Silicon).
+Fedora VMs aren't registered. By default dnf finds mirrors through
+mirrormanager, as usual; set `fedora.mirror` to use one mirror instead (the
+URL of its `linux` directory, containing `releases/` and `updates/`). A
+sandbox's VMs need that, since they can only reach what the sandbox's policy
+allows.
+
+```sh
+mbox vmimage import fedora-45 ~/Downloads/Fedora-Cloud-Base-Generic-45-1.4.aarch64.qcow2
+mbox config set fedora.mirror https://dl.fedoraproject.org/pub/fedora/linux
+mbox vm create -i fedora-45 my-fedora
+```
+
 VMs are run by the mbox daemon. `mbox daemon run` starts it in the
 background, detached from the terminal and logging to
 `~/.local/share/multibox/daemon.log`; `mbox vm` commands also start it when

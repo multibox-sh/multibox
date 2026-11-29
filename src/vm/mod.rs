@@ -441,6 +441,7 @@ pub(crate) mod tests {
         let (_tmp, dirs) = crate::paths::test_dirs();
         let image = ImageFile {
             sha256: "0".repeat(64),
+            os: "rhel".into(),
             file: "rhel-10.2-aarch64-kvm.qcow2".into(),
             format: "qcow2".into(),
             version: "10.2".into(),

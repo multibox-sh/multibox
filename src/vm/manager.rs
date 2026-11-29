@@ -288,19 +288,19 @@ impl Manager {
         let image_config = config
             .vmimage(image_name)
             .with_context(|| format!("No image '{image_name}' (see 'mbox vmimage list')"))?;
-        if image_config.os != "rhel" {
-            bail!(
-                "Image '{image_name}' has unsupported OS '{}'",
-                image_config.os
-            );
-        }
+        let os = match image_config.os.as_str() {
+            "rhel" => cloudinit::Os::Rhel(cloudinit::Rhel {
+                org_id: config.require("rhel.org_id")?,
+                activation_key: config.require("rhel.activation_key")?,
+            }),
+            "fedora" => cloudinit::Os::Fedora {
+                mirror: cloudinit::fedora_mirror(&config)?,
+            },
+            other => bail!("Image '{image_name}' has unsupported OS '{other}'"),
+        };
         let image = vmimage::current_file(dirs, image_name)?.with_context(|| {
             format!("Image '{image_name}' has no file; add one with 'mbox vmimage update'")
         })?;
-        let rhel = cloudinit::Rhel {
-            org_id: config.require("rhel.org_id")?,
-            activation_key: config.require("rhel.activation_key")?,
-        };
         let backend = Backend::for_new_vm(&config)?;
         backend.check_prerequisites()?;
         let memory_mib = options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB);
@@ -357,7 +357,7 @@ impl Manager {
         let result = cloudinit::make_iso(
             &dir.join(ISO),
             &cloudinit::meta_data(name),
-            &cloudinit::user_data(name, ssh_key, Some(&rhel)),
+            &cloudinit::user_data(name, ssh_key, &os),
         )
         .and_then(|()| backend.create_disk(dirs, &rec, disk_size, say))
         .and_then(|()| self.launch(&rec, say));
@@ -880,6 +880,7 @@ mod tests {
             image_name: "img".into(),
             image: vmimage::ImageFile {
                 sha256: "0".repeat(64),
+                os: "rhel".into(),
                 file: "f.qcow2".into(),
                 format: "qcow2".into(),
                 version: "10.2".into(),

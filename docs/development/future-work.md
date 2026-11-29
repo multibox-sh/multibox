@@ -76,9 +76,9 @@ We might also want to offer things like:
 
 ### Non-RHEL VM images
 
-Support Fedora, CentOS Stream, etc. The OS would be detected from the image
-basename, with `--os` to override it. Only RHEL gets subscription
-registration.
+RHEL and Fedora are supported. Support others (CentOS Stream, etc.) the same
+way: the OS is detected from the image basename, perhaps with `--os` to
+override it. Only RHEL gets subscription registration.
 
 ### Importing VM images from a URL
 
