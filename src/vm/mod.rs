@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::daemon::client;
-use crate::daemon::protocol::{Created, Request};
+use crate::daemon::protocol::{Created, Request, VmOptions, format_mib};
 use crate::paths::{Dirs, read_json, write_json};
 use crate::project::is_valid_slug;
 use crate::vmimage::{self, ImageFile};
@@ -39,8 +39,12 @@ use crate::vmimage::{self, ImageFile};
 const RECORD: &str = "vm.json";
 const ISO: &str = "cloudinit.iso";
 const MAX_SLUG_LEN: usize = 63;
-/// Memory for each VM.
-pub const MEMORY_MIB: u64 = 4096;
+/// Memory for a VM unless chosen otherwise.
+pub const DEFAULT_MEMORY_MIB: u64 = 4096;
+/// vCPUs for a VM unless chosen otherwise.
+pub const DEFAULT_CPUS: u32 = 2;
+/// The smallest memory size we allow; less isn't enough to boot RHEL.
+const MIN_MEMORY_MIB: u64 = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,8 +84,15 @@ impl Backend {
         Ok(())
     }
 
-    /// Create the VM's disk from its image.
-    fn create_disk(self, dirs: &Dirs, rec: &VmRecord, say: &dyn Fn(&str)) -> Result<()> {
+    /// Create the VM's disk from its image, `size` bytes if given (the
+    /// caller checks it's at least the image's size).
+    fn create_disk(
+        self,
+        dirs: &Dirs,
+        rec: &VmRecord,
+        size: Option<u64>,
+        say: &dyn Fn(&str),
+    ) -> Result<()> {
         match self {
             Backend::Krunkit => {
                 if !vmimage::raw_path_exists(dirs, &rec.image) {
@@ -90,9 +101,22 @@ impl Backend {
                         rec.image.file
                     ));
                 }
-                krunkit::create_disk(dirs, rec, &vmimage::raw_path(dirs, &rec.image)?)
+                krunkit::create_disk(dirs, rec, &vmimage::raw_path(dirs, &rec.image)?, size)
             }
-            Backend::Qemu => qemu::create_disk(dirs, rec, &rec.image),
+            Backend::Qemu => qemu::create_disk(dirs, rec, &rec.image, size),
+        }
+    }
+
+    /// Check that this backend, on this host, can give a guest nested
+    /// virtualization.
+    fn check_nested(self) -> Result<()> {
+        match self {
+            Backend::Krunkit if krunkit::nested_supported() => Ok(()),
+            Backend::Krunkit => bail!(
+                "This Mac can't run nested VMs (that needs an M3 or later and macOS 15 \
+                 or later)"
+            ),
+            Backend::Qemu => bail!("Nested VMs need the krunkit backend"),
         }
     }
 
@@ -147,12 +171,53 @@ pub struct VmRecord {
     pub provisioned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Owner>,
+    #[serde(default = "default_memory_mib")]
+    pub memory_mib: u64,
+    #[serde(default = "default_cpus")]
+    pub cpus: u32,
+    /// The guest can run VMs of its own (krunkit only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested: bool,
+}
+
+fn default_memory_mib() -> u64 {
+    DEFAULT_MEMORY_MIB
+}
+
+fn default_cpus() -> u32 {
+    DEFAULT_CPUS
 }
 
 impl VmRecord {
     pub fn dir(&self, dirs: &Dirs) -> PathBuf {
         dirs.vm(&self.slug)
     }
+}
+
+/// Check a VM's memory and CPU count against what this host has.
+fn check_resources(memory_mib: u64, cpus: u32) -> Result<()> {
+    if memory_mib < MIN_MEMORY_MIB {
+        bail!(
+            "A VM needs at least {} of memory",
+            format_mib(MIN_MEMORY_MIB)
+        );
+    }
+    let host_mib = process::physical_memory()? >> 20;
+    // Leave the host something to run on.
+    let max_mib = host_mib.saturating_sub(4096).max(MIN_MEMORY_MIB);
+    if memory_mib > max_mib {
+        bail!(
+            "{} of memory is too much for this host, which has {}; the most is {}",
+            format_mib(memory_mib),
+            format_mib(host_mib),
+            format_mib(max_mib)
+        );
+    }
+    let host_cpus = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
+    if cpus == 0 || cpus > host_cpus {
+        bail!("A VM can have 1 to {host_cpus} CPUs on this host");
+    }
+    Ok(())
 }
 
 fn validate_slug(slug: &str) -> Result<()> {
@@ -240,7 +305,7 @@ fn random_mac() -> Result<String> {
     ))
 }
 
-pub fn create(dirs: &Dirs, image: &str, slug: &str) -> Result<()> {
+pub fn create(dirs: &Dirs, image: &str, slug: &str, options: VmOptions) -> Result<()> {
     validate_slug(slug)?;
     let ssh_key = ssh_public_key()?;
     let created: Created = client::request(
@@ -249,9 +314,36 @@ pub fn create(dirs: &Dirs, image: &str, slug: &str) -> Result<()> {
             image: image.into(),
             slug: slug.into(),
             ssh_key,
+            options,
         },
     )?;
     println!("ssh {}", created.hostname);
+    Ok(())
+}
+
+/// Change a VM's memory or CPUs, restarting it if `restart` is set (and
+/// it's running).
+pub fn set(
+    dirs: &Dirs,
+    slug: &str,
+    memory_mib: Option<u64>,
+    cpus: Option<u32>,
+    restart: bool,
+) -> Result<()> {
+    if memory_mib.is_none() && cpus.is_none() {
+        bail!("Nothing to change; give --memory or --cpus");
+    }
+    let running: bool = client::request(
+        dirs,
+        Request::Set {
+            slug: slug.into(),
+            memory_mib,
+            cpus,
+        },
+    )?;
+    if running && restart {
+        self::restart(dirs, slug)?;
+    }
     Ok(())
 }
 
@@ -286,6 +378,9 @@ pub(crate) mod tests {
             created: now(),
             provisioned: false,
             owner: None,
+            memory_mib: DEFAULT_MEMORY_MIB,
+            cpus: DEFAULT_CPUS,
+            nested: false,
         };
         super::write_record(dirs, &rec).unwrap();
     }
@@ -308,6 +403,30 @@ pub(crate) mod tests {
         assert!(validate_key("a.B").is_err());
         assert!(validate_key(&format!("{}.mcp-fix", "a".repeat(55))).is_ok());
         assert!(validate_key(&format!("{}.mcp-fix", "a".repeat(56))).is_err());
+    }
+
+    #[test]
+    fn old_record() {
+        // Records from before memory and CPUs were settable.
+        let rec: VmRecord = serde_json::from_str(
+            r#"{"slug":"a","image_name":"i","image":{"sha256":"0","file":"f","format":"qcow2",
+                "version":"10.2","arch":"aarch64","imported":"t"},"backend":"krunkit",
+                "created":"t"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (rec.memory_mib, rec.cpus, rec.nested),
+            (DEFAULT_MEMORY_MIB, DEFAULT_CPUS, false)
+        );
+    }
+
+    #[test]
+    fn resources() {
+        assert!(check_resources(DEFAULT_MEMORY_MIB, DEFAULT_CPUS).is_ok());
+        assert!(check_resources(512, 2).is_err());
+        assert!(check_resources(1 << 30, 2).is_err());
+        assert!(check_resources(4096, 0).is_err());
+        assert!(check_resources(4096, 100_000).is_err());
     }
 
     #[test]

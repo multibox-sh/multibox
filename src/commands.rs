@@ -112,7 +112,16 @@ pub fn vm(cmd: &VmCommand) -> Result<i32> {
     let dirs = Dirs::from_env()?;
     match cmd {
         VmCommand::List => crate::list::list_vms()?,
-        VmCommand::Create { image, slug } => vm::create(&dirs, image, slug)?,
+        VmCommand::Create {
+            image,
+            options,
+            slug,
+        } => vm::create(&dirs, image, slug, options.options())?,
+        VmCommand::Set {
+            resources,
+            restart,
+            slug,
+        } => vm::set(&dirs, slug, resources.memory, resources.cpus, *restart)?,
         VmCommand::Start { slug } => vm::start(&dirs, slug)?,
         VmCommand::Stop { slug } => vm::stop(&dirs, slug)?,
         VmCommand::Restart { slug } => vm::restart(&dirs, slug)?,

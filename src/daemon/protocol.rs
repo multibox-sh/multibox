@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on incompatible changes; the daemon refuses other versions.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// Requests are small; don't read unbounded lines.
 const MAX_LINE: u64 = 64 * 1024;
 /// Tokens are 64 hex digits; allow some slack, but not much, since the
@@ -75,6 +75,16 @@ pub enum Request {
         slug: String,
         /// Authorized for the VM's `mbox` user.
         ssh_key: String,
+        #[serde(default)]
+        options: VmOptions,
+    },
+    /// Change a VM's settings; they take effect at its next start.
+    Set {
+        slug: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_mib: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cpus: Option<u32>,
     },
     Start {
         slug: String,
@@ -110,6 +120,68 @@ pub enum Request {
     Shutdown,
     /// Returns [`Status`].
     Status,
+}
+
+/// Settings for a new VM; unset ones get the daemon's defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    /// The disk's size; at least the image's (virtual) size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_mib: Option<u64>,
+    /// Let the guest run VMs of its own (`/dev/kvm`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested: bool,
+}
+
+/// Parse a size like `4096`, `512M`, `8G` or `1T` into MiB. A plain number
+/// is in `default_unit` (`'M'` or `'G'`).
+pub fn parse_size_mib(s: &str, default_unit: char) -> Result<u64> {
+    let s = s.trim();
+    let (digits, unit) = match s.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
+        Some((i, _)) => (&s[..i], &s[i..]),
+        None => (s, ""),
+    };
+    let unit = match unit {
+        "" => default_unit,
+        u => {
+            let u = u
+                .strip_suffix("iB")
+                .or_else(|| u.strip_suffix('B'))
+                .unwrap_or(u);
+            let mut chars = u.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => c.to_ascii_uppercase(),
+                _ => bail!("Bad size '{s}' (use e.g. 512M, 8G)"),
+            }
+        }
+    };
+    let n: u64 = digits
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Bad size '{s}' (use e.g. 512M, 8G)"))?;
+    let mib = match unit {
+        'M' => Some(n),
+        'G' => n.checked_mul(1024),
+        'T' => n.checked_mul(1024 * 1024),
+        _ => bail!("Bad size '{s}' (use M, G or T)"),
+    };
+    match mib {
+        Some(0) => bail!("Size '{s}' is zero"),
+        Some(mib) => Ok(mib),
+        None => bail!("Size '{s}' is too large"),
+    }
+}
+
+/// A size in MiB for showing: `4G`, or `1536M`.
+pub fn format_mib(mib: u64) -> String {
+    if mib.is_multiple_of(1024) {
+        format!("{}G", mib / 1024)
+    } else {
+        format!("{mib}M")
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -306,6 +378,43 @@ mod tests {
         assert!(read_token(&mut &b"abc"[..]).is_err());
         assert!(read_token(&mut &vec![b'x'; 1000][..]).is_err());
         assert!(write_token(&mut vec![], "a\nb").is_err());
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size_mib("4096", 'M').unwrap(), 4096);
+        assert_eq!(parse_size_mib("20", 'G').unwrap(), 20 * 1024);
+        assert_eq!(parse_size_mib("8G", 'M').unwrap(), 8192);
+        assert_eq!(parse_size_mib("8g", 'M').unwrap(), 8192);
+        assert_eq!(parse_size_mib("8GiB", 'M').unwrap(), 8192);
+        assert_eq!(parse_size_mib("512M", 'G').unwrap(), 512);
+        assert_eq!(parse_size_mib("1T", 'M').unwrap(), 1 << 20);
+        for bad in [
+            "",
+            "G",
+            "8X",
+            "8GG",
+            "-1G",
+            "1.5G",
+            "0",
+            "99999999999999999T",
+        ] {
+            assert!(parse_size_mib(bad, 'M').is_err(), "{bad}");
+        }
+        assert_eq!(format_mib(8192), "8G");
+        assert_eq!(format_mib(1536), "1536M");
+    }
+
+    #[test]
+    fn old_create_request() {
+        // A create without options gets the defaults.
+        let req: Request =
+            serde_json::from_str(r#"{"op":"create","image":"i","slug":"s","ssh_key":"k"}"#)
+                .unwrap();
+        let Request::Create { options, .. } = req else {
+            panic!()
+        };
+        assert_eq!(options, VmOptions::default());
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::daemon::protocol::{VmOptions, parse_size_mib};
 use crate::project::Client;
 
 #[derive(Debug, Parser)]
@@ -45,7 +46,18 @@ pub enum VmCommand {
         /// Image to create the VM from (see 'mbox vmimage list')
         #[arg(short, long)]
         image: String,
+        #[command(flatten)]
+        options: VmCreateArgs,
         /// Name of the VM (also its hostname)
+        slug: String,
+    },
+    /// Change a VM's memory or CPUs (from its next start)
+    Set {
+        #[command(flatten)]
+        resources: VmResourceArgs,
+        /// Restart the VM now if it's running
+        #[arg(long)]
+        restart: bool,
         slug: String,
     },
     /// Start a stopped VM
@@ -64,6 +76,48 @@ pub enum VmCommand {
         #[arg(default_value_t = 22)]
         port: u16,
     },
+}
+
+/// Memory and CPUs, for 'vm create' and 'vm set'.
+#[derive(Debug, Args)]
+pub struct VmResourceArgs {
+    /// Memory, e.g. 8G or 6144M (a plain number is MiB) [create default: 4G]
+    #[arg(short, long, value_parser = parse_memory)]
+    pub memory: Option<u64>,
+    /// Number of virtual CPUs [create default: 2]
+    #[arg(long)]
+    pub cpus: Option<u32>,
+}
+
+#[derive(Debug, Args)]
+pub struct VmCreateArgs {
+    #[command(flatten)]
+    pub resources: VmResourceArgs,
+    /// Disk size, e.g. 40G (a plain number is GiB) [default: the image's size]
+    #[arg(long, value_parser = parse_disk_size)]
+    pub disk_size: Option<u64>,
+    /// Let the VM run VMs of its own (krunkit on an M3 or later, macOS 15 or later)
+    #[arg(long)]
+    pub nested: bool,
+}
+
+impl VmCreateArgs {
+    pub fn options(&self) -> VmOptions {
+        VmOptions {
+            memory_mib: self.resources.memory,
+            cpus: self.resources.cpus,
+            disk_mib: self.disk_size,
+            nested: self.nested,
+        }
+    }
+}
+
+fn parse_memory(s: &str) -> Result<u64, String> {
+    parse_size_mib(s, 'M').map_err(|e| e.to_string())
+}
+
+fn parse_disk_size(s: &str) -> Result<u64, String> {
+    parse_size_mib(s, 'G').map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Subcommand)]
@@ -205,5 +259,38 @@ mod tests {
         assert_eq!(args.target.as_deref(), Some("p/t"));
         assert!(Cli::try_parse_from(["mbox", "sandbox", "create", "--codex", "--bare"]).is_err());
         assert!(Cli::try_parse_from(["mbox", "select"]).is_err());
+    }
+
+    #[test]
+    fn parse_vm_create() {
+        let cli = Cli::try_parse_from([
+            "mbox",
+            "vm",
+            "create",
+            "-i",
+            "img",
+            "--memory",
+            "8G",
+            "--cpus",
+            "4",
+            "--disk-size",
+            "40",
+            "--nested",
+            "dev",
+        ])
+        .unwrap();
+        let Command::Vm(VmCommand::Create { options, .. }) = cli.command else {
+            panic!()
+        };
+        assert_eq!(
+            options.options(),
+            VmOptions {
+                memory_mib: Some(8192),
+                cpus: Some(4),
+                disk_mib: Some(40 * 1024),
+                nested: true,
+            }
+        );
+        assert!(Cli::try_parse_from(["mbox", "vm", "create", "-i", "i", "-m", "8X", "v"]).is_err());
     }
 }

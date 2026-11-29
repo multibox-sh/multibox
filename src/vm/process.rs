@@ -15,6 +15,25 @@ use crate::exec::run;
 
 const POLL: Duration = Duration::from_millis(100);
 
+/// The host's physical memory, in bytes.
+pub fn physical_memory() -> Result<u64> {
+    if cfg!(target_os = "macos") {
+        let out = run(&argv!["sysctl", "-n", "hw.memsize"])?;
+        return out
+            .trim()
+            .parse()
+            .with_context(|| format!("Bad hw.memsize '{}'", out.trim()));
+    }
+    let meminfo = std::fs::read_to_string("/proc/meminfo").context("Can't read /proc/meminfo")?;
+    meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|v| v.trim().strip_suffix("kB"))
+        .and_then(|kb| kb.trim().parse::<u64>().ok())
+        .map(|kb| kb * 1024)
+        .context("No MemTotal in /proc/meminfo")
+}
+
 /// Spawn `cmd` in the background with stdin from /dev/null and output
 /// appended to `log`, in a process group of its own (so that Ctrl-C in
 /// the terminal doesn't reach it).

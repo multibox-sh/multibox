@@ -30,12 +30,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde::de::DeserializeOwned;
 
 use protocol::{
-    Created, Envelope, PROTOCOL_VERSION, REPLY_TIMEOUT, Reply, Request, VmInfo, build_id,
-    read_line, write_line, write_token,
+    Created, Envelope, PROTOCOL_VERSION, REPLY_TIMEOUT, Reply, Request, VmInfo, VmOptions,
+    build_id, parse_size_mib, read_line, write_line, write_token,
 };
 
 const ADDR_ENV: &str = "MBOX_DAEMON_ADDR";
@@ -65,7 +65,24 @@ enum VmCommand {
         /// Image to create the VM from, e.g. rhel-10.2
         #[arg(short, long)]
         image: String,
+        #[command(flatten)]
+        resources: ResourceArgs,
+        /// Disk size, e.g. 40G (a plain number is GiB) [default: the image's size]
+        #[arg(long, value_parser = parse_disk_size)]
+        disk_size: Option<u64>,
+        /// Let the VM run VMs of its own (/dev/kvm), if the host supports it
+        #[arg(long)]
+        nested: bool,
         /// Name of the VM (also its hostname)
+        name: String,
+    },
+    /// Change a VM's memory or CPUs (from its next start)
+    Set {
+        #[command(flatten)]
+        resources: ResourceArgs,
+        /// Restart the VM now if it's running
+        #[arg(long)]
+        restart: bool,
         name: String,
     },
     /// Start a stopped VM
@@ -91,6 +108,24 @@ enum VmCommand {
     NetAgent,
 }
 
+#[derive(Args)]
+struct ResourceArgs {
+    /// Memory, e.g. 8G or 6144M (a plain number is MiB) [create default: 4G]
+    #[arg(short, long, value_parser = parse_memory)]
+    memory: Option<u64>,
+    /// Number of virtual CPUs [create default: 2]
+    #[arg(long)]
+    cpus: Option<u32>,
+}
+
+fn parse_memory(s: &str) -> Result<u64, String> {
+    parse_size_mib(s, 'M').map_err(|e| e.to_string())
+}
+
+fn parse_disk_size(s: &str) -> Result<u64, String> {
+    parse_size_mib(s, 'G').map_err(|e| e.to_string())
+}
+
 fn main() {
     let cli = Cli::parse();
     let Top::Vm(cmd) = cli.command;
@@ -105,21 +140,54 @@ fn run(cmd: VmCommand) -> Result<()> {
     // VMs may be.
     if !matches!(
         cmd,
-        VmCommand::Stop { .. } | VmCommand::Delete { .. } | VmCommand::NetAgent
+        VmCommand::Stop { .. }
+            | VmCommand::Delete { .. }
+            | VmCommand::Set { restart: false, .. }
+            | VmCommand::NetAgent
     ) {
         net::ensure_agent()?;
     }
     match cmd {
         VmCommand::NetAgent => net::agent(),
         VmCommand::List => list(),
-        VmCommand::Create { image, name } => {
+        VmCommand::Create {
+            image,
+            resources,
+            disk_size,
+            nested,
+            name,
+        } => {
             let ssh_key = ssh_public_key()?;
             let created: Created = request(Request::Create {
                 image,
                 slug: name,
                 ssh_key,
+                options: VmOptions {
+                    memory_mib: resources.memory,
+                    cpus: resources.cpus,
+                    disk_mib: disk_size,
+                    nested,
+                },
             })?;
             println!("ssh {}", created.hostname);
+            Ok(())
+        }
+        VmCommand::Set {
+            resources,
+            restart,
+            name,
+        } => {
+            if resources.memory.is_none() && resources.cpus.is_none() {
+                bail!("Nothing to change; give --memory or --cpus");
+            }
+            let running: bool = request(Request::Set {
+                slug: name.clone(),
+                memory_mib: resources.memory,
+                cpus: resources.cpus,
+            })?;
+            if running && restart {
+                request::<()>(Request::Restart { slug: name })?;
+            }
             Ok(())
         }
         VmCommand::Start { name } => request(Request::Start { slug: name }),

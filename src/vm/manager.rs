@@ -16,11 +16,12 @@ use anyhow::{Context, Result, bail};
 use rustix::process::Pid;
 
 use super::{
-    Backend, ISO, MEMORY_MIB, Owner, VmRecord, cloudinit, find_record, machine, netrelay,
-    random_mac, records, ssh_proxy, validate_key, validate_slug, write_record,
+    Backend, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, ISO, Owner, VmRecord, check_resources, cloudinit,
+    find_record, machine, netrelay, random_mac, records, ssh_proxy, validate_key, validate_slug,
+    write_record,
 };
 use crate::config::Config;
-use crate::daemon::protocol::{Created, NetVm, VmInfo, WATCH_INTERVAL};
+use crate::daemon::protocol::{Created, NetVm, VmInfo, VmOptions, WATCH_INTERVAL, format_mib};
 use crate::daemon::{log, registry};
 use crate::openshell;
 use crate::paths::{Dirs, now};
@@ -44,6 +45,8 @@ struct RunningVm {
     stopper: machine::Stopper,
     /// The owning sandbox's id, for its memory quota.
     owner_id: Option<String>,
+    /// The memory it was started with.
+    memory_mib: u64,
     /// For a sandbox's VM, where its network connection from the sandbox goes.
     link: Option<Arc<netrelay::Link>>,
     mac: String,
@@ -128,6 +131,18 @@ impl Limits {
             disk_gib: config.get_u64("sandbox_vms.max_disk_gib", 60)?,
         })
     }
+}
+
+/// Check that a sandbox VM with `memory_mib` could ever start.
+fn check_memory_limit(limits: &Limits, memory_mib: u64) -> Result<()> {
+    if memory_mib > limits.memory_mib {
+        bail!(
+            "{} of memory is over this sandbox's limit of {} (sandbox_vms.max_memory_mib)",
+            format_mib(memory_mib),
+            format_mib(limits.memory_mib)
+        );
+    }
+    Ok(())
 }
 
 /// Disk space allocated to the files in a VM's directory. (Blocks shared
@@ -245,6 +260,7 @@ impl Manager {
         image_name: &str,
         name: &str,
         ssh_key: &str,
+        options: &VmOptions,
         say: Say,
     ) -> Result<Created> {
         // Host VMs can't have keys that look like a sandbox's VM.
@@ -287,6 +303,25 @@ impl Manager {
         };
         let backend = Backend::for_new_vm(&config)?;
         backend.check_prerequisites()?;
+        let memory_mib = options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB);
+        let cpus = options.cpus.unwrap_or(DEFAULT_CPUS);
+        check_resources(memory_mib, cpus)?;
+        if matches!(scope, Scope::Sandbox(_)) {
+            check_memory_limit(&Limits::load(&config)?, memory_mib)?;
+        }
+        if options.nested {
+            backend.check_nested()?;
+        }
+        let disk_size = options.disk_mib.map(|mib| mib << 20);
+        if let Some(size) = disk_size {
+            let image_size = vmimage::virtual_size(dirs, &image)?;
+            if size < image_size {
+                bail!(
+                    "The disk can't be smaller than the image, which is {}",
+                    format_mib(image_size.div_ceil(1 << 20))
+                );
+            }
+        }
 
         let owner = match scope {
             Scope::Host => None,
@@ -304,6 +339,9 @@ impl Manager {
             created: now(),
             provisioned: false,
             owner,
+            memory_mib,
+            cpus,
+            nested: options.nested,
         };
         {
             // The new record counts towards the quota from here on.
@@ -321,7 +359,7 @@ impl Manager {
             &cloudinit::meta_data(name),
             &cloudinit::user_data(name, ssh_key, Some(&rhel)),
         )
-        .and_then(|()| backend.create_disk(dirs, &rec, say))
+        .and_then(|()| backend.create_disk(dirs, &rec, disk_size, say))
         .and_then(|()| self.launch(&rec, say));
         if let Err(e) = result {
             bail!("{e:#}\nClean up with: mbox vm delete {name}");
@@ -364,25 +402,61 @@ impl Manager {
         Ok(())
     }
 
-    /// Check that `owner` may start another VM; the caller holds the quota lock.
-    fn check_start_quota(&self, owner: &Owner) -> Result<()> {
+    /// Check that `owner` may start a VM with `memory_mib`; the caller
+    /// holds the quota lock.
+    fn check_start_quota(&self, owner: &Owner, memory_mib: u64) -> Result<()> {
         let limits = Limits::load(&Config::load(&self.dirs)?)?;
-        let running = self
+        let (count, used) = self
             .running
             .lock()
             .unwrap()
             .values()
             .filter(|vm| vm.owner_id.as_deref() == Some(&owner.sandbox_id))
-            .count() as u64;
-        if (running + 1) * MEMORY_MIB > limits.memory_mib {
+            .fold((0, 0), |(n, mib), vm| (n + 1, mib + vm.memory_mib));
+        if used + memory_mib > limits.memory_mib {
             bail!(
-                "Starting another VM would take this sandbox over its memory limit of \
-                 {} MiB (sandbox_vms.max_memory_mib); {running} VMs of {MEMORY_MIB} MiB \
-                 are running",
-                limits.memory_mib
+                "Starting this VM ({}) would take this sandbox over its memory limit \
+                 of {} (sandbox_vms.max_memory_mib); {count} VMs using {} are running",
+                format_mib(memory_mib),
+                format_mib(limits.memory_mib),
+                format_mib(used)
             );
         }
         Ok(())
+    }
+
+    /// Change a VM's memory or CPUs, for its next start. Returns whether
+    /// it's running (so the change is still to come).
+    pub fn set(
+        &self,
+        scope: &Scope,
+        name: &str,
+        memory_mib: Option<u64>,
+        cpus: Option<u32>,
+        say: Say,
+    ) -> Result<bool> {
+        let mut rec = self.resolve(scope, name)?;
+        let lock = self.op_lock(&rec.slug);
+        let _guard = lock.lock().unwrap();
+        // Re-read under the lock.
+        rec = self.resolve(scope, name)?;
+        let memory_mib = memory_mib.unwrap_or(rec.memory_mib);
+        let cpus = cpus.unwrap_or(rec.cpus);
+        check_resources(memory_mib, cpus)?;
+        if rec.owner.is_some() {
+            check_memory_limit(&Limits::load(&Config::load(&self.dirs)?)?, memory_mib)?;
+        }
+        rec.memory_mib = memory_mib;
+        rec.cpus = cpus;
+        write_record(&self.dirs, &rec)?;
+        let running = self.running(&rec.slug).is_some();
+        let settings = format!("{} of memory and {cpus} CPUs", format_mib(memory_mib));
+        say(&if running {
+            format!("VM '{name}' will have {settings} once it's restarted")
+        } else {
+            format!("VM '{name}' will have {settings}")
+        });
+        Ok(running)
     }
 
     /// Start the VM; the caller holds its op lock.
@@ -397,7 +471,7 @@ impl Manager {
         let (mut child, relay, vm) = {
             let _quota = rec.owner.as_ref().map(|_| self.quota.lock().unwrap());
             if let Some(owner) = &rec.owner {
-                self.check_start_quota(owner)?;
+                self.check_start_quota(owner, rec.memory_mib)?;
             }
             let machine::Launched {
                 child,
@@ -409,6 +483,7 @@ impl Manager {
                 pid: child.id(),
                 stopper,
                 owner_id: rec.owner.as_ref().map(|o| o.sandbox_id.clone()),
+                memory_mib: rec.memory_mib,
                 link,
                 mac: rec.mac.clone().unwrap_or_default(),
                 exited: Mutex::new(false),
@@ -819,6 +894,9 @@ mod tests {
                 sandbox_id: id.into(),
                 sandbox_name: "mcp-a".into(),
             }),
+            memory_mib: DEFAULT_MEMORY_MIB,
+            cpus: DEFAULT_CPUS,
+            nested: false,
         }
     }
 
@@ -912,6 +990,7 @@ mod tests {
                 pid: 0,
                 stopper: machine::Stopper::Krunkit { rest_port: 0 },
                 owner_id: id.map(Into::into),
+                memory_mib: DEFAULT_MEMORY_MIB,
                 link: None,
                 mac: String::new(),
                 exited: Mutex::new(false),
@@ -973,11 +1052,12 @@ mod tests {
             sandbox_id: "id-1".into(),
             sandbox_name: "mcp-a".into(),
         };
-        let fake = |id: &str| {
+        let fake = |id: &str, memory_mib: u64| {
             Arc::new(RunningVm {
                 pid: 0,
                 stopper: machine::Stopper::Krunkit { rest_port: 0 },
                 owner_id: Some(id.into()),
+                memory_mib,
                 link: None,
                 mac: String::new(),
                 exited: Mutex::new(false),
@@ -985,11 +1065,26 @@ mod tests {
             })
         };
         // The default limit (8 GiB) fits two 4 GiB VMs.
-        mgr.running.lock().unwrap().insert("a".into(), fake("id-1"));
-        mgr.running.lock().unwrap().insert("b".into(), fake("id-2"));
-        assert!(mgr.check_start_quota(&owner).is_ok());
-        mgr.running.lock().unwrap().insert("c".into(), fake("id-1"));
-        assert!(mgr.check_start_quota(&owner).is_err());
+        mgr.running
+            .lock()
+            .unwrap()
+            .insert("a".into(), fake("id-1", 4096));
+        mgr.running
+            .lock()
+            .unwrap()
+            .insert("b".into(), fake("id-2", 4096));
+        assert!(mgr.check_start_quota(&owner, 4096).is_ok());
+        // ... but not a 4 GiB VM and a 6 GiB one.
+        assert!(mgr.check_start_quota(&owner, 6144).is_err());
+        mgr.running
+            .lock()
+            .unwrap()
+            .insert("c".into(), fake("id-1", 2048));
+        assert!(mgr.check_start_quota(&owner, 2048).is_ok());
+        assert!(mgr.check_start_quota(&owner, 4096).is_err());
+        let limits = Limits::load(&Config::load(&mgr.dirs).unwrap()).unwrap();
+        assert!(check_memory_limit(&limits, 8192).is_ok());
+        assert!(check_memory_limit(&limits, 8193).is_err());
     }
 
     #[test]

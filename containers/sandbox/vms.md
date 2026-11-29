@@ -7,12 +7,18 @@ that manages machines over ssh. Manage them with `mbox vm`:
 mbox vm list                         # this sandbox's VMs
 mbox vm create -i rhel-10.2 test1    # create and start a VM named test1
 ssh test1.mbox.test                  # user 'mbox', passwordless sudo
+mbox vm set test1 --memory 6G --restart   # change memory or --cpus
 mbox vm stop test1
 mbox vm start test1
 mbox vm restart test1
 mbox vm delete test1
 ```
 
+- `mbox vm create` takes `--memory` (default 4G), `--cpus` (default 2),
+  `--disk-size` (default: the image's size, 10G for RHEL; the root
+  filesystem is grown to fill it) and `--nested` (the VM gets `/dev/kvm`
+  and can run VMs of its own, if the host supports it). Only memory and
+  CPUs can be changed later, with `mbox vm set`.
 - Images are set up by the user on the host; `rhel-10.2` is the usual
   one. Ask the user if you need another.
 - A new VM takes a minute or two to boot and run cloud-init (which also
@@ -37,9 +43,9 @@ mbox vm delete test1
   net-agent`, started by `mbox vm` commands; log in
   `/tmp/mbox-net/agent.log`). If a VM seems to have lost its network,
   running any `mbox vm` command restarts it.
-- Limits: a few VMs per sandbox (3 by default), with limits on memory
-  (VMs have 4 GiB each, 8 GiB total by default) and disk. Delete VMs you
-  no longer need.
+- Limits: a few VMs per sandbox (3 by default), with limits on the memory
+  of running VMs (8 GiB total by default) and on disk. Delete VMs you no
+  longer need, and stop ones you aren't using.
 - VMs are stopped when this sandbox stops, and deleted when it is deleted.
 - Your ssh key (`~/.ssh/id_ed25519`, generated on first use) is authorized
   in VMs you create.

@@ -339,6 +339,28 @@ pub fn raw_path_exists(dirs: &Dirs, image: &ImageFile) -> bool {
     raw_target(dirs, image).exists()
 }
 
+/// The size of the disk `image` holds, in bytes.
+pub fn virtual_size(dirs: &Dirs, image: &ImageFile) -> Result<u64> {
+    let raw = raw_target(dirs, image);
+    if raw.exists() {
+        return Ok(fs::metadata(&raw)?.len());
+    }
+    let qemu_img = crate::exec::find_exe("qemu-img")
+        .context("qemu-img is needed to read images (brew install qemu)")?;
+    let out = crate::exec::run(&crate::argv![
+        qemu_img,
+        "info",
+        "--output=json",
+        "-f",
+        &image.format,
+        image.path(dirs)
+    ])?;
+    let info: serde_json::Value = serde_json::from_str(&out).context("Bad qemu-img info output")?;
+    info["virtual-size"]
+        .as_u64()
+        .context("No virtual-size in qemu-img info output")
+}
+
 /// A raw version of `image`, converting from qcow2 the first time.
 pub fn raw_path(dirs: &Dirs, image: &ImageFile) -> Result<PathBuf> {
     let path = image.path(dirs);

@@ -20,7 +20,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 
 use super::machine::{NET_FD, SERIAL_LOG, Spec, Stopper, VmCommand};
-use super::{ISO, MEMORY_MIB, VmRecord};
+use super::{ISO, VmRecord};
 use crate::argv;
 use crate::exec::{echo, find_exe, run};
 use crate::paths::Dirs;
@@ -94,9 +94,14 @@ pub fn check_prerequisites() -> Result<()> {
 }
 
 /// Create the VM's disk: a qcow2 overlay on the image, which stays
-/// read-only.
-pub fn create_disk(dirs: &Dirs, rec: &VmRecord, image: &ImageFile) -> Result<()> {
-    let args = argv![
+/// read-only; `size` bytes if given (at least the image's size).
+pub fn create_disk(
+    dirs: &Dirs,
+    rec: &VmRecord,
+    image: &ImageFile,
+    size: Option<u64>,
+) -> Result<()> {
+    let mut args = argv![
         find_exe("qemu-img")?,
         "create",
         "-q",
@@ -108,6 +113,9 @@ pub fn create_disk(dirs: &Dirs, rec: &VmRecord, image: &ImageFile) -> Result<()>
         image.path(dirs),
         rec.dir(dirs).join(DISK),
     ];
+    if let Some(size) = size {
+        args.push(size.to_string().into());
+    }
     echo(&args);
     run(&args)?;
     Ok(())
@@ -131,9 +139,9 @@ pub fn command(spec: &Spec) -> Result<VmCommand> {
         "-cpu",
         "host",
         "-smp",
-        "2",
+        spec.cpus.to_string(),
         "-m",
-        MEMORY_MIB.to_string(),
+        spec.memory_mib.to_string(),
         // No default devices (serial, monitor, display...).
         "-nodefaults",
         "-display",

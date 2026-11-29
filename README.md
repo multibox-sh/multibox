@@ -152,6 +152,12 @@ mbox vmimage update --take rhel-10.2 ~/Downloads/rhel-10.2-aarch64-kvm.qcow2
 mbox vmimage list
 
 mbox vm create -i rhel-10.2 my-test   # then: ssh my-test.mbox.test
+# Defaults: 4 GiB of memory, 2 CPUs, a disk the image's size (10 GiB for RHEL)
+mbox vm create -i rhel-10.2 --memory 8G --cpus 4 --disk-size 40G big-test
+# Let the VM run VMs of its own (krunkit; M3 or later, macOS 15 or later)
+mbox vm create -i rhel-10.2 --nested nested-test
+# Change memory or CPUs; takes effect at the next start (or now, with --restart)
+mbox vm set my-test --memory 6G --restart
 mbox vm stop my-test
 mbox vm start my-test
 mbox vm restart my-test   # rebooting inside a krunkit VM stops it
@@ -182,7 +188,8 @@ sandbox's policy allows gvproxy (the `vm_rhel` entry in
 and not the host, the LAN or other VMs. While the daemon runs, it checks
 every 30 seconds: a sandbox's VMs are stopped when the sandbox isn't
 Ready, and deleted when the sandbox is deleted. Each sandbox is limited to 3 VMs, 8 GiB of memory across its
-running VMs (each VM has 4 GiB) and 60 GiB of disk; change the limits with
+running VMs and 60 GiB of disk (allocated, so a large sparse disk only counts
+as it fills up); change the limits with
 `sandbox_vms.max_count`, `sandbox_vms.max_memory_mib` and
 `sandbox_vms.max_disk_gib`.
 

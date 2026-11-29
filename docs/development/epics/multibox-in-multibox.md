@@ -364,9 +364,9 @@ fail in the sandbox for a few weeks.
 
 1. ~~**Research spike: nested virtualization (R1).**~~ Done: it works with
    krunkit (see R1).
-2. **VM creation options**: memory, CPUs, disk size, `--nested`. Small,
-   independent, useful on their own, and needed for anything manual after
-   this.
+2. ~~**VM creation options**: memory, CPUs, disk size, `--nested`.~~ Done:
+   `vm create --memory/--cpus/--disk-size/--nested` and `vm set
+   --memory/--cpus [--restart]`, on the host and in sandboxes (protocol 4).
 3. **The Fedora image type and mirror config.** With 1 and 2, a host-level
    Fedora dev VM with nesting can be created by hand.
 4. **`--attach-image`, the SMBIOS strings and in-place import.** At this point

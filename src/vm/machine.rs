@@ -71,6 +71,10 @@ pub struct Spec<'a> {
     pub mac: &'a str,
     /// Attach the cloud-init ISO.
     pub attach_iso: bool,
+    pub memory_mib: u64,
+    pub cpus: u32,
+    /// Enable nested virtualization (krunkit only).
+    pub nested: bool,
 }
 
 impl Spec<'_> {
@@ -137,6 +141,9 @@ pub fn launch(dirs: &Dirs, rec: &VmRecord, link: Option<Arc<Link>>) -> Result<La
         // The cloud-init ISO carries the RHEL activation key, so it is only
         // attached until the first boot is done.
         attach_iso: !provisioned(dirs, rec)?,
+        memory_mib: rec.memory_mib,
+        cpus: rec.cpus,
+        nested: rec.nested,
     })?;
 
     // A host VM gets a gvproxy here; a sandbox's VM uses one in the sandbox.

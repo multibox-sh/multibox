@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 
 use super::machine::{NET_FD, SERIAL_LOG, Spec, Stopper, VmCommand};
-use super::{ISO, MEMORY_MIB, VmRecord};
+use super::{ISO, VmRecord};
 use crate::argv;
 use crate::exec::{find_exe, run};
 use crate::paths::Dirs;
@@ -53,14 +53,58 @@ pub fn check_prerequisites() -> Result<()> {
     Ok(())
 }
 
-/// Create the VM's disk from the raw image `base`.
-pub fn create_disk(dirs: &Dirs, rec: &VmRecord, base: &Path) -> Result<()> {
+/// Whether this host can give a guest nested virtualization (EL2): M3 or
+/// later, on macOS 15 or later. Asks Hypervisor.framework, as libkrun
+/// does; krunkit itself silently ignores `--nested` without support.
+pub fn nested_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        unsafe extern "C" {
+            fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+        const RTLD_LAZY: c_int = 1;
+        // SAFETY: dlopen/dlsym with valid C strings; the symbol, where it
+        // exists (macOS 15+), has this signature (hv_return_t is i32).
+        unsafe {
+            let hv = dlopen(
+                c"/System/Library/Frameworks/Hypervisor.framework/Hypervisor".as_ptr(),
+                RTLD_LAZY,
+            );
+            if hv.is_null() {
+                return false;
+            }
+            let sym = dlsym(hv, c"hv_vm_config_get_el2_supported".as_ptr());
+            if sym.is_null() {
+                return false;
+            }
+            let get: unsafe extern "C" fn(*mut bool) -> i32 = std::mem::transmute(sym);
+            let mut supported = false;
+            get(&mut supported) == 0 && supported
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Create the VM's disk from the raw image `base`, `size` bytes if given
+/// (at least the image's size).
+pub fn create_disk(dirs: &Dirs, rec: &VmRecord, base: &Path, size: Option<u64>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let disk = rec.dir(dirs).join(DISK);
     // std::fs::copy makes an APFS clone when possible. Disks are raw:
     // libkrun's qcow2 support doesn't survive krunkit being killed.
     fs::copy(base, &disk).with_context(|| format!("Can't copy {}", base.display()))?;
     fs::set_permissions(&disk, fs::Permissions::from_mode(0o644))?;
+    if let Some(size) = size {
+        let file = fs::OpenOptions::new().write(true).open(&disk)?;
+        if size > file.metadata()?.len() {
+            // Still sparse, and still sharing the image's blocks.
+            file.set_len(size)
+                .with_context(|| format!("Can't resize {}", disk.display()))?;
+        }
+    }
     Ok(())
 }
 
@@ -78,9 +122,9 @@ pub fn command(spec: &Spec) -> Result<VmCommand> {
     let mut args = argv![
         exe()?,
         "--cpus",
-        "2",
+        spec.cpus.to_string(),
         "--memory",
-        MEMORY_MIB.to_string(),
+        spec.memory_mib.to_string(),
         "--restful-uri",
         format!("tcp://localhost:{rest_port}"),
         "--device",
@@ -101,6 +145,9 @@ pub fn command(spec: &Spec) -> Result<VmCommand> {
         "--device",
         format!("virtio-serial,logFilePath={}", spec.path(SERIAL_LOG)),
     ]);
+    if spec.nested {
+        args.push("--nested".into());
+    }
     Ok(VmCommand {
         args,
         stopper: Stopper::Krunkit { rest_port },

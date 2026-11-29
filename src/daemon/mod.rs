@@ -366,10 +366,16 @@ fn handle(
             image,
             slug,
             ssh_key,
+            options,
         } => finish(
-            mgr.create(scope, &image, &slug, &ssh_key, &say)
+            mgr.create(scope, &image, &slug, &ssh_key, &options, &say)
                 .and_then(ok),
         ),
+        Request::Set {
+            slug,
+            memory_mib,
+            cpus,
+        } => finish(mgr.set(scope, &slug, memory_mib, cpus, &say).and_then(ok)),
         Request::Start { slug } => finish(mgr.start(scope, &slug, &say).and_then(ok)),
         Request::Stop { slug } => finish(mgr.stop(scope, &slug, &say).and_then(ok)),
         Request::Restart { slug } => finish(mgr.restart(scope, &slug, &say).and_then(ok)),
