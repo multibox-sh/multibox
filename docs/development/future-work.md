@@ -36,6 +36,7 @@ server on the sandbox's loopback (`192.168.200.254` in the guest) to
 measure the tunnel without the egress path.
 
 Possible approaches if it's too slow:
+
 - **vsock + unix socket (next research spike).** Wrap krunkit (via
   `helper_binaries_dir` in containers.conf) to add a `virtio-vsock` device to
   podman machine, if krunkit accepts more than one. A forwarder in podman
@@ -129,6 +130,17 @@ mbox repo add https://github.com/rhel-lightspeed/linux-mcp-server
 ```
 
 Do we provide a way for a repository to self-describe? To provide a Containerfile?
+
+## Working with repo forks
+
+THe workflow we are using now _only_ works when you have write access ot the destination repo,
+because a fine-grained access is not capable of filing pull requests against a public repository.
+
+One approach would be to try and use a classic PAT and confine it in the L7 policy to pushing to a particular fork,
+and filing and comemnting on PRs.
+
+Possibly a better approach would be to have the agent make up a PR bundle (`git format-patch` and a markdown PR body),
+and have `mbox sandbox pr` for the user to run.
 
 ## Manage providers from within mbox
 
