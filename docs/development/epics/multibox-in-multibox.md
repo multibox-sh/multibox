@@ -320,22 +320,38 @@ Rebuilding the dev VM cheaply isn't a goal for now: sandboxes can be stopped
 at any time, but not deleted, so the VM's disk persists. Snapshot/restore
 (attached-vms.md step 4.4) would help later.
 
-A script in the multibox repository (e.g. `dev/vm-setup.sh`) is copied into the
-dev VM and run there. It:
+`dev/vm-setup.sh` is copied into the dev VM and run there as `mbox`. It can
+be run again, and only changes what isn't set up yet. It:
 
-- installs qemu-kvm (`qemu-system-aarch64`, edk2), `qemu-img`,
-  gvisor-tap-vsock and xorriso from the mirror (podman and rsync are already
-  in Fedora Cloud)
 - checks that `/dev/kvm` works (it's mode 0666 in Fedora, so no group change
   is needed), and fails clearly if the VM wasn't created with `--nested`
+- installs qemu-kvm (`qemu-system-<arch>-core`, edk2), `qemu-img`,
+  gvisor-tap-vsock, xorriso and rsync (podman is already in Fedora Cloud)
 - installs OpenShell from its release RPMs (`openshell` and
-  `openshell-gateway`), enables `podman.socket` and the
-  `openshell-gateway` user unit, runs `loginctl enable-linger mbox`, and
-  registers the gateway with `openshell gateway add --local
-  https://127.0.0.1:17670` (R4)
-- configures the inner multibox: the same Fedora mirror, the attached image
-  imported in place
-- starts the inner daemon by hand (no systemd unit yet)
+  `openshell-gateway`, `OPENSHELL_VERSION`, default 0.1.4 to match the
+  Mac), runs `loginctl enable-linger mbox`, enables `podman.socket` and the
+  `openshell-gateway` user unit, and registers the gateway with `openshell
+  gateway add --local https://127.0.0.1:17670`. (`openshell status`
+  succeeds with no gateway configured, so it checks for "Connected".)
+- generates an ssh key and adds `*.mbox.test` to `~/.ssh/config`, for the
+  inner multibox's VMs
+- gives `mbox` read access to the attached images' devices (`root:disk`
+  0660 otherwise) with a udev rule written from the credentials
+- with an mbox binary (`$MBOX`, `mbox` on PATH, or
+  `~/multibox/target/debug/mbox`): links it into `~/.local/bin` (the ssh
+  `ProxyCommand` uses `mbox` from PATH), sets `fedora.mirror` from the VM's
+  own repo file, and imports the attached images in place from readable
+  copies of the credentials
+- leaves starting the inner daemon to the user (no systemd unit yet)
+
+Tried on a host-level dev VM (`fedora-45`, `--nested --memory 8G --cpus 4
+--disk-size 40G --attach-image fedora-45`): the whole setup takes about 30 s,
+an OpenShell sandbox runs in the dev VM (`openshell sandbox create --from
+registry.fedoraproject.org/fedora:latest`, 16 s including pulls), and mbox
+built in the VM from Fedora's cargo (18 s) is configured and imports the
+attached image. `mbox vm create` in the dev VM then stops at "qemu VMs are
+only supported on macOS for now", which is what attached-vms.md step 5 is
+about.
 
 The agent's loop, from the sandbox: build `mbox`, copy the binary and the
 sources (the inner sandbox image embeds and builds `client/`) in with rsync
@@ -349,11 +365,12 @@ features. Every VM in the sandbox gets that egress, which is fine here:
 - `registry.fedoraproject.org` (inner sandbox base image)
 - crates.io (`index.crates.io`, `static.crates.io`) for the inner client build
 - OpenShell: the release RPMs from GitHub (`github.com` and
-  `release-assets.githubusercontent.com`), plus the supervisor image the
-  gateway pulls on first sandbox create. In 0.1.10 that's
-  `quay.io/ai-openshell/supervisor` (`quay.io` and its CDN). The 0.1.4 on the
-  Mac uses `ghcr.io/nvidia/openshell/supervisor`, so the list depends on the
-  version (R4).
+  `release-assets.githubusercontent.com`), plus the images the gateway
+  pulls on first sandbox create. 0.1.4 pulls
+  `ghcr.io/nvidia/openshell/supervisor:0.1.4` and
+  `ghcr.io/nvidia/openshell/sandbox:0.1.4` (`ghcr.io` and
+  `pkg-containers.githubusercontent.com`). 0.1.10 uses `quay.io/ai-openshell`
+  instead, so the list depends on the version (R4).
 
 The inner multibox's VMs reach the network through the inner sandbox's
 gvproxy, then the inner OpenShell, then the dev VM's network and the outer
@@ -382,9 +399,9 @@ fail in the sandbox for a few weeks.
    import-attached`), kept in `src/vm/attach.rs` and a few hooks so they
    can be taken out again if multibox-in-multibox doesn't need them after
    all. Tried with krunkit and qemu on the host, and with an mbox built in
-   a Fedora 45 dev VM. Still to do from this step: a first version of the
-   setup script, confirming OpenShell and qemu-kvm run in the dev VM (R4),
-   and finding the remaining VM egress list.
+   a Fedora 45 dev VM. `dev/vm-setup.sh` sets up the dev VM; OpenShell and
+   an L2 qemu-kvm guest run there (R1, R4), and the egress list above is
+   what a host-level dev VM used.
 5. **Features**, with linux-mcp-server still hardcoded: generate today's
    Containerfile and policy from features, policy passed at create time, and
    check that the image and policy match what we have now. That's a good
@@ -424,11 +441,30 @@ started by hand with a NoCloud ISO whose `runcmd` wrote results to `hvc0`.
   CPU(s) started at EL2", KVM initializes its nested-virtualization trap
   handlers, and `/dev/kvm` exists (mode 0666 on Fedora). podman machine
   already runs its krunkit with `--nested`.
-- An L2 guest runs: inside the podman machine (Fedora CoreOS 44, same setup),
+- An L2 kernel starts: inside the podman machine (Fedora CoreOS 44, same setup),
   `qemu-system-aarch64 -accel kvm -cpu host -M virt,gic-version=3` booted a
   Fedora kernel, which detected the KVM hypervisor and reached its expected
-  panic for having no root filesystem in about 3 s of guest time. A full L2
-  boot with a disk hasn't been timed yet.
+  panic for having no root filesystem in about 3 s of guest time. That
+  never reaches device drivers, so it missed the problem below.
+- **A full L2 boot needs `-M virt,gic-version=3,its=off`.** In the Fedora 45
+  dev VM, booting Fedora 45 from an overlay on the attached image with
+  qemu-kvm:
+  - with qemu's default (GICv2) machine, the kernel stalls at 0.68 s (L1 has
+    no GICv2 emulation: "disabling GICv2 emulation")
+  - with `gic-version=3`, it gets into the initrd, then hangs as udev
+    probes devices: a udev worker spins in `smp_call_function_many_cond`
+    (soft lockups, RCU stalls), and with `-smp 1` it just stops. The
+    likely cause is that MSIs, which go through the ITS, don't arrive. The
+    IPI wait is probably secondary (IPIs don't use the ITS; the other CPU
+    is presumably stuck waiting on a device), but that wasn't confirmed.
+  - with `gic-version=3,its=off` (virtio-pci falls back to INTx), it boots:
+    cloud-init done at 16 s guest uptime, 70 s wall-clock including
+    firmware.
+
+  So the qemu backend on Linux needs `gic-version=3,its=off` on aarch64, at
+  least when nested (attached-vms.md step 5). Fedora's
+  `/usr/share/edk2/aarch64/QEMU_EFI.fd` is a debug build that logs a lot to
+  the serial console and is slow; `QEMU_EFI.silent.fd` is next to it.
 - Cost: two runs each of RHEL 10.2, 2 vCPUs, 4 GiB, with and without
   `--nested`:
 
@@ -510,8 +546,8 @@ started by hand with a NoCloud ISO whose `runcmd` wrote results to `hvc0`.
 - Version: the Mac has 0.1.4; the latest release is 0.1.10. Either update the
   Mac first or pin the dev VM to the same version, so the inner multibox is
   tested against the same OpenShell as the outer one.
-- Still to try: actually installing the fc44 RPMs on Fedora 45 and running a
-  sandbox. That's step 4 of the order.
+- The fc44 RPMs (0.1.4) install and work on Fedora 45: `dev/vm-setup.sh`
+  installs them, and a sandbox runs in the dev VM.
 
 ### R5 - Fedora Cloud under krunkit and qemu
 
