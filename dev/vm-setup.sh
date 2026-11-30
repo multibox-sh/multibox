@@ -51,11 +51,11 @@ fi
 # --- packages ---
 
 case "$ARCH" in
-    aarch64) EDK2=edk2-aarch64 ;;
-    x86_64) EDK2=edk2-ovmf ;;
+    aarch64) QEMU=qemu-system-aarch64-core EDK2=edk2-aarch64 ;;
+    x86_64) QEMU=qemu-system-x86-core EDK2=edk2-ovmf ;;
     *) die "unsupported architecture $ARCH" ;;
 esac
-packages=("qemu-system-$ARCH-core" "$EDK2" qemu-img gvisor-tap-vsock xorriso rsync)
+packages=("$QEMU" "$EDK2" qemu-img gvisor-tap-vsock xorriso rsync)
 missing=()
 for p in "${packages[@]}"; do
     rpm -q "$p" >/dev/null 2>&1 || missing+=("$p")
@@ -113,6 +113,11 @@ if ! gateway_connected; then
         sleep 1
     done
     openshell gateway add --local https://127.0.0.1:17670
+    # The certificates come before the gateway is listening.
+    for _ in $(seq 30); do
+        gateway_connected && break
+        sleep 1
+    done
     gateway_connected || die "the OpenShell gateway isn't answering; see: journalctl --user -u openshell-gateway"
 fi
 
