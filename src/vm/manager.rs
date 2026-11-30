@@ -487,6 +487,9 @@ impl Manager {
         if self.shutting_down.load(Ordering::SeqCst) {
             bail!("The daemon is shutting down");
         }
+        // An orphan the startup pass missed would hold the disk, and be
+        // forgotten as its running.json is overwritten.
+        machine::stop_orphan(&self.dirs, rec);
         let link = match &rec.owner {
             Some(owner) => Some(self.wait_for_network(rec, owner, say)?),
             None => None,

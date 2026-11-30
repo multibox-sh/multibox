@@ -200,13 +200,20 @@ impl VmRecord {
 
 /// Check a VM's memory and CPU count against what this host has.
 fn check_resources(memory_mib: u64, cpus: u32) -> Result<()> {
+    let host_mib = process::physical_memory()? >> 20;
+    let host_cpus = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
+    check_resources_for(memory_mib, cpus, host_mib, host_cpus)
+}
+
+/// [`check_resources`] for a host with `host_mib` of memory and
+/// `host_cpus` CPUs.
+fn check_resources_for(memory_mib: u64, cpus: u32, host_mib: u64, host_cpus: u32) -> Result<()> {
     if memory_mib < MIN_MEMORY_MIB {
         bail!(
             "A VM needs at least {} of memory",
             format_mib(MIN_MEMORY_MIB)
         );
     }
-    let host_mib = process::physical_memory()? >> 20;
     // Leave the host something to run on.
     let max_mib = host_mib.saturating_sub(4096).max(MIN_MEMORY_MIB);
     if memory_mib > max_mib {
@@ -217,7 +224,6 @@ fn check_resources(memory_mib: u64, cpus: u32) -> Result<()> {
             format_mib(max_mib)
         );
     }
-    let host_cpus = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
     if cpus == 0 || cpus > host_cpus {
         bail!("A VM can have 1 to {host_cpus} CPUs on this host");
     }
@@ -427,11 +433,15 @@ pub(crate) mod tests {
 
     #[test]
     fn resources() {
-        assert!(check_resources(DEFAULT_MEMORY_MIB, DEFAULT_CPUS).is_ok());
-        assert!(check_resources(512, 2).is_err());
-        assert!(check_resources(1 << 30, 2).is_err());
-        assert!(check_resources(4096, 0).is_err());
-        assert!(check_resources(4096, 100_000).is_err());
+        let check = |mib, cpus| check_resources_for(mib, cpus, 16384, 8);
+        assert!(check(DEFAULT_MEMORY_MIB, DEFAULT_CPUS).is_ok());
+        assert!(check(12288, 8).is_ok());
+        assert!(check(512, 2).is_err());
+        assert!(check(12289, 2).is_err());
+        assert!(check(4096, 0).is_err());
+        assert!(check(4096, 9).is_err());
+        // This machine, whatever it is, with a VM it can surely take.
+        assert!(check_resources(MIN_MEMORY_MIB, 1).is_ok());
     }
 
     #[test]

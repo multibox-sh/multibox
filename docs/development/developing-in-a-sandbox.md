@@ -76,7 +76,7 @@ Then build, copy the sources and the binary in, and run the setup script:
 ```sh
 cargo build
 rsync -a --exclude target --exclude .git ./ dev.mbox.test:multibox/
-rsync -a target/debug/mbox dev.mbox.test:multibox/target/debug/
+rsync -a --mkpath target/debug/mbox dev.mbox.test:multibox/target/debug/
 ssh dev.mbox.test 'OPENSHELL_RPMS=~/openshell-rpms multibox/dev/vm-setup.sh'
 ```
 
@@ -94,7 +94,7 @@ After a change:
 ```sh
 cargo build
 rsync -a --exclude target --exclude .git ./ dev.mbox.test:multibox/
-rsync -a target/debug/mbox dev.mbox.test:multibox/target/debug/
+rsync -a --mkpath target/debug/mbox dev.mbox.test:multibox/target/debug/
 ssh dev.mbox.test 'mbox daemon stop; mbox daemon run'
 ```
 
@@ -108,9 +108,11 @@ ssh dev.mbox.test mbox sandbox create --no-repo --no-default-features --bare --d
 ssh dev.mbox.test 'openshell sandbox exec t1 -- bash -lc "mbox vm list"'
 ```
 
-From inside it, `mbox vm create -i <image> v1` makes an inner VM (with the
-qemu backend, from the attached image). Inner VMs are nested a level deeper,
-so they're slower to boot than the dev VM.
+From inside it, `mbox vm create -i <image> --memory 2G v1` makes an inner VM
+(with the qemu backend, from the attached image). multibox leaves its host
+4G, so in an 8G dev VM an inner VM can have at most about 3.7G, and the
+4G default is refused. Inner VMs are nested a level deeper, but with KVM
+they still boot in about 15 s.
 
 The bare image is minimal (no `pkill`, for one). `openshell sandbox
 delete t1` deletes the sandbox, and its VMs within a minute.

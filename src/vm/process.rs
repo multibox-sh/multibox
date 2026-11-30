@@ -74,6 +74,23 @@ fn spawn_logged(mut cmd: Command, log: &Path) -> Result<Child> {
 pub fn check(pid: u32, name: &str) -> Option<Pid> {
     let pid = Pid::from_raw(pid.try_into().ok()?)?;
     test_kill_process(pid).ok()?;
+    (program(pid)? == name).then_some(pid)
+}
+
+/// The file name of the program `pid` is running.
+#[cfg(target_os = "linux")]
+fn program(pid: Pid) -> Option<String> {
+    // Not ps's comm, which Linux truncates to 15 bytes (so
+    // "qemu-system-aarch64" is "qemu-system-aar").
+    let exe = std::fs::read_link(format!("/proc/{}/exe", pid.as_raw_nonzero())).ok()?;
+    let name = exe.file_name()?.to_str()?;
+    // An executable replaced since it started (e.g. by a package update).
+    Some(name.strip_suffix(" (deleted)").unwrap_or(name).to_string())
+}
+
+/// The file name of the program `pid` is running.
+#[cfg(not(target_os = "linux"))]
+fn program(pid: Pid) -> Option<String> {
     let comm = run(&argv![
         "ps",
         "-o",
@@ -82,10 +99,7 @@ pub fn check(pid: u32, name: &str) -> Option<Pid> {
         pid.as_raw_nonzero().to_string()
     ])
     .ok()?;
-    Path::new(comm.trim())
-        .file_name()
-        .is_some_and(|n| n == name)
-        .then_some(pid)
+    Some(Path::new(comm.trim()).file_name()?.to_str()?.to_string())
 }
 
 pub fn alive(pid: Pid) -> bool {
