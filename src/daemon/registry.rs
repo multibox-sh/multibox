@@ -37,6 +37,9 @@ pub struct Registration {
     /// The sandbox's OpenShell id, once it has been looked up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_id: Option<String>,
+    /// The repository the sandbox is for (for its quota overrides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// An authenticated sandbox: its name and OpenShell id.
@@ -68,7 +71,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Register sandbox `name` (replacing any earlier registration of the
 /// name) and return its new token.
-pub fn register(dirs: &Dirs, name: &str) -> Result<String> {
+pub fn register(dirs: &Dirs, name: &str, repo: Option<&str>) -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| anyhow!("Can't get random bytes: {e}"))?;
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -79,9 +82,18 @@ pub fn register(dirs: &Dirs, name: &str) -> Result<String> {
             token_sha256: hash(&token),
             created: now(),
             sandbox_id: None,
+            repo: repo.map(str::to_string),
         },
     )?;
     Ok(token)
+}
+
+/// The repository of the sandbox registered as `name`, if any.
+pub fn repo_of(dirs: &Dirs, name: &str) -> Option<String> {
+    read_json::<Registration>(&path(dirs, name))
+        .ok()
+        .flatten()
+        .and_then(|r| r.repo)
 }
 
 /// The registration `token` belongs to, if any.
@@ -186,14 +198,14 @@ mod tests {
     #[test]
     fn register_and_find() {
         let (_tmp, dirs) = test_dirs();
-        let t1 = register(&dirs, "mcp-a").unwrap();
-        let t2 = register(&dirs, "mcp-b").unwrap();
+        let t1 = register(&dirs, "mcp-a", None).unwrap();
+        let t2 = register(&dirs, "mcp-b", None).unwrap();
         assert_eq!(t1.len(), 64);
         assert_eq!(find(&dirs, &t1).unwrap().unwrap().name, "mcp-a");
         assert_eq!(find(&dirs, &t2).unwrap().unwrap().name, "mcp-b");
         assert!(find(&dirs, "nope").unwrap().is_none());
         // Registering the name again replaces the token.
-        let t3 = register(&dirs, "mcp-a").unwrap();
+        let t3 = register(&dirs, "mcp-a", None).unwrap();
         assert!(find(&dirs, &t1).unwrap().is_none());
         assert_eq!(find(&dirs, &t3).unwrap().unwrap().name, "mcp-a");
     }
@@ -201,7 +213,7 @@ mod tests {
     #[test]
     fn bound_id_is_kept() {
         let (_tmp, dirs) = test_dirs();
-        let token = register(&dirs, "mcp-a").unwrap();
+        let token = register(&dirs, "mcp-a", None).unwrap();
         let mut reg = find(&dirs, &token).unwrap().unwrap();
         reg.sandbox_id = Some("uuid-1".into());
         write_json(&path(&dirs, "mcp-a"), &reg).unwrap();
@@ -223,6 +235,7 @@ mod tests {
             token_sha256: String::new(),
             created: created.into(),
             sandbox_id: id.map(Into::into),
+            repo: None,
         };
         let ids = HashSet::from(["id-1"]);
         let none = HashSet::new();

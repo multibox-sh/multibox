@@ -276,8 +276,8 @@ repository is an error, not a sandbox without one. Otherwise forgetting the
 repository means deleting the sandbox and starting again. Multiple
 repositories per sandbox may come later.
 
-Open: where a `--no-repo` sandbox's features come from (only the defaults, plus
-`--feature` options?), since there's no repository configuration to list them.
+A `--no-repo` sandbox's features are the defaults (unless
+`--no-default-features`) plus its agent's and any `--feature` options.
 
 ### Mirrors in container builds
 
@@ -410,9 +410,13 @@ fail in the sandbox for a few weeks.
    that images are per agent); the unused `opencode` policy entry was
    dropped. A sandbox's Fedora VM installs packages through the mirror.
    `--no-repo` comes with repositories.
-6. **Repositories**: configuration, `mbox repo add`, credentials/provider,
-   quota overrides, image naming, `origin/HEAD`; then configure
-   linux-mcp-server and multibox by hand.
+6. ~~**Repositories**~~ Done: `[repos.<name>]` in multibox.toml, `mbox repo
+   add|list|set-features|set-credentials|delete`; tokens only in the
+   `github-<repo>` provider (the github-rw profile is imported as needed);
+   per-repository VM quota overrides (`repos.<name>.sandbox_vms.*`, found
+   through the sandbox's registration); branches from `origin/HEAD`;
+   `--no-repo` (the defaults plus `--feature`, which settles the open
+   question below). linux-mcp-server and multibox are configured by hand.
 7. **Agent instructions**: the generated AGENTS.md/CLAUDE.md, the updated VM
    docs, multibox's own in-repo document.
 8. **Dogfood**: create a multibox sandbox, have its agent create the dev VM and

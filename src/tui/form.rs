@@ -11,7 +11,7 @@ use ratatui::layout::Position;
 use ratatui::style::Style;
 
 use super::{bold, dim, draw_frame, highlight, next_key, put, text_len};
-use crate::project::{Client, MAX_NAME_LEN, PROJECTS, Spec};
+use crate::project::{Client, MAX_NAME_LEN, Repo, Spec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
@@ -54,12 +54,16 @@ pub struct CreateForm {
     focus: Field,
     error: String,
     existing: HashSet<String>,
+    repos: Vec<Repo>,
 }
 
 impl CreateForm {
-    pub fn new(mut spec: Spec, existing: HashSet<String>) -> Self {
-        if spec.project_info().is_none() {
-            spec.project = PROJECTS[0].name.to_string();
+    pub fn new(mut spec: Spec, existing: HashSet<String>, repos: Vec<Repo>) -> Self {
+        if spec.repo.is_none()
+            && let Some(first) = repos.first()
+        {
+            spec.project = first.name.clone();
+            spec.repo = Some(first.clone());
         }
         if spec.client.is_none() {
             spec.client = Some(Client::ALL[0]);
@@ -70,6 +74,7 @@ impl CreateForm {
             focus: Field::Task,
             error: String::new(),
             existing,
+            repos,
         }
     }
 
@@ -92,17 +97,20 @@ impl CreateForm {
             KeyCode::Left | KeyCode::Right => {
                 let step = if key.code == KeyCode::Right { 1 } else { -1 };
                 match self.focus {
-                    Field::Project => {
-                        let n = PROJECTS.len() as isize;
-                        let i = PROJECTS
+                    Field::Project if !self.repos.is_empty() => {
+                        let n = self.repos.len() as isize;
+                        let i = self
+                            .repos
                             .iter()
-                            .position(|p| p.name == self.spec.project)
+                            .position(|r| r.name == self.spec.project)
                             .unwrap_or(0) as isize;
-                        self.spec.project =
-                            PROJECTS[(i + step).rem_euclid(n) as usize].name.to_string();
+                        let repo = &self.repos[(i + step).rem_euclid(n) as usize];
+                        self.spec.project = repo.name.clone();
+                        self.spec.repo = Some(repo.clone());
                         let max = self.spec.max_slug();
                         self.spec.slug.truncate(max);
                     }
+                    Field::Project => {}
                     Field::Client => {
                         self.spec.client = self.spec.client.map(|c| c.cycle(step));
                     }
@@ -144,9 +152,9 @@ impl CreateForm {
         FormResult::Continue
     }
 
-    fn inner_width() -> usize {
+    fn inner_width(&self) -> usize {
         let client_w: usize = Client::ALL.iter().map(|c| c.as_str().len() + 6).sum();
-        let project_w = PROJECTS.iter().map(|p| p.name.len()).max().unwrap_or(0);
+        let project_w = self.repos.iter().map(|r| r.name.len()).max().unwrap_or(6);
         [
             text_len(FOOTER) + 2,
             LABEL_W + 4 + project_w + 4,
@@ -159,7 +167,7 @@ impl CreateForm {
     }
 
     pub fn render(&self, frame: &mut Frame) {
-        let inner_w = Self::inner_width();
+        let inner_w = self.inner_width();
         let Some(win) = draw_frame(frame, 10, inner_w, TITLE, FOOTER) else {
             return;
         };
@@ -237,8 +245,9 @@ pub fn run(
     terminal: &mut DefaultTerminal,
     spec: Spec,
     existing: HashSet<String>,
+    repos: Vec<Repo>,
 ) -> Result<Option<Spec>> {
-    let mut form = CreateForm::new(spec, existing);
+    let mut form = CreateForm::new(spec, existing, repos);
     loop {
         terminal.draw(|f| form.render(f))?;
         let Some(key) = next_key()? else { continue };
@@ -260,7 +269,11 @@ mod tests {
     use crate::tui::test_util::{ch, ctrl, key, render};
 
     fn form() -> CreateForm {
-        CreateForm::new(Spec::default(), HashSet::new())
+        CreateForm::new(
+            Spec::default(),
+            HashSet::new(),
+            vec![crate::project::test_repo()],
+        )
     }
 
     fn type_str(form: &mut CreateForm, s: &str) {
@@ -329,7 +342,11 @@ mod tests {
 
     #[test]
     fn rejects_existing() {
-        let mut f = CreateForm::new(Spec::default(), ["mcp-x".to_string()].into());
+        let mut f = CreateForm::new(
+            Spec::default(),
+            ["mcp-x".to_string()].into(),
+            vec![crate::project::test_repo()],
+        );
         type_str(&mut f, "x");
         f.handle_key(key(KeyCode::Enter));
         assert!(f.error.contains("already exists"));

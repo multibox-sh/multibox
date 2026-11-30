@@ -12,6 +12,7 @@ pub mod list;
 pub mod openshell;
 pub mod paths;
 pub mod project;
+pub mod repo;
 pub mod sandbox;
 pub mod tui;
 pub mod vm;
@@ -35,11 +36,15 @@ pub fn main() -> i32 {
             feature::list();
             (Ok(0), false)
         }
+        Command::Repo(cmd) => (commands::repo(cmd), false),
         Command::Sandbox(SandboxCommand::BuildImage {
             client,
             features,
             project,
-        }) => (commands::build_image(project, client, features), false),
+        }) => (
+            commands::build_image(project.as_deref(), client, features),
+            false,
+        ),
         Command::Sandbox(SandboxCommand::Create(args)) => {
             (commands::sandbox_create(args), args.kitty_shell_window)
         }

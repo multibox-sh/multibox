@@ -38,6 +38,9 @@ pub enum Command {
     /// Features for sandbox images and policy
     #[command(subcommand)]
     Feature(FeatureCommand),
+    /// Manage the repositories sandboxes are created for
+    #[command(subcommand)]
+    Repo(RepoCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -214,8 +217,9 @@ pub enum SandboxCommand {
         client: ClientArgs,
         #[command(flatten)]
         features: FeatureArgs,
-        /// The project, e.g. linux-mcp-server
-        project: String,
+        /// The repository, e.g. linux-mcp-server (without one, the image for
+        /// --no-repo sandboxes)
+        project: Option<String>,
     },
 }
 
@@ -231,8 +235,13 @@ pub struct CreateArgs {
     #[command(flatten)]
     pub features: FeatureArgs,
 
-    /// Project and task/branch name
-    #[arg(value_name = "PROJECT/TASK")]
+    /// A sandbox without a repository; give just a name instead of
+    /// <repo>/<task>
+    #[arg(long)]
+    pub no_repo: bool,
+
+    /// Repository and task/branch name (or, with --no-repo, the sandbox's name)
+    #[arg(value_name = "REPO/TASK")]
     pub target: Option<String>,
 
     /// Internal: add a shell window to the current kitty tab once ready
@@ -249,6 +258,38 @@ pub struct FeatureArgs {
     /// Leave out the default features
     #[arg(long)]
     pub no_default_features: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RepoCommand {
+    /// Add a repository (and set its GitHub token, unless --no-credentials)
+    Add {
+        /// Prefix for its sandboxes' names (<prefix>-<task>) [default: the name]
+        #[arg(long)]
+        prefix: Option<String>,
+        /// A feature its sandboxes get (see 'mbox feature list'; repeatable)
+        #[arg(long = "feature", value_name = "FEATURE")]
+        features: Vec<String>,
+        /// Don't ask for a GitHub token now
+        #[arg(long)]
+        no_credentials: bool,
+        /// Name for the repository, e.g. linux-mcp-server
+        name: String,
+        /// Its GitHub URL, e.g. https://github.com/rhel-lightspeed/linux-mcp-server.git
+        url: String,
+    },
+    /// List repositories
+    List,
+    /// Replace a repository's features
+    SetFeatures {
+        name: String,
+        /// Features (see 'mbox feature list')
+        features: Vec<String>,
+    },
+    /// Set the GitHub token its sandboxes get (kept in an OpenShell provider)
+    SetCredentials { name: String },
+    /// Delete a repository and its sandbox images
+    Delete { name: String },
 }
 
 #[derive(Debug, Subcommand)]

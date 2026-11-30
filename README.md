@@ -63,7 +63,11 @@ automatically when they change.
 ## Usage
 
 ```sh
-# Create a sandbox for a task (branch) in a project, running an agent
+# Add a repository to create sandboxes for; asks for a GitHub token for it
+mbox repo add --prefix mcp --feature tool:uv --feature tool:node --feature tool:make \
+    linux-mcp-server https://github.com/rhel-lightspeed/linux-mcp-server.git
+
+# Create a sandbox for a task (branch) in a repository, running an agent
 mbox sandbox create --claude linux-mcp-server/fix-the-bug
 # ... or fill in the details in a form
 mbox sandbox create -i
@@ -84,13 +88,38 @@ A sandbox's container image and its OpenShell network policy are generated
 from a set of *features* (`mbox feature list`): tools like `tool:uv` or
 `tool:rust` (packages, plus network access for their package registries),
 the agent (`agent:claude`, `agent:codex`), and what the sandbox's VMs may
-reach (`vm-egress:rhel`, ...). A sandbox gets its project's features, the
+reach (`vm-egress:rhel`, ...). A sandbox gets its repository's features, the
 defaults (`tool:less`, `tool:tuicr`, `vm-egress:rhel`; leave them out with
 `--no-default-features`), its agent's, and any added with `--feature`.
-Images are named `mbox-<project>-<agent>`; the generated build context is
+Images are named `mbox-<repo>-<agent>`; the generated build context is
 kept in `~/.local/share/multibox/build/<image>/`, and each sandbox's policy
 in `~/.local/share/multibox/policies/<sandbox>.yaml`. When `fedora.mirror`
 is set, image builds use the mirror, and VMs may reach it.
+
+## Repositories
+
+Repositories are configured in `~/.config/multibox/multibox.toml`
+(`[repos.<name>]`) with `mbox repo add|list|set-features|set-credentials|delete`.
+Each has a URL (GitHub only, for now), a prefix for its sandboxes' names
+(`<prefix>-<task>`, at most 19 characters in all), and features. A new
+sandbox clones the repository and creates its task branch from the default
+branch.
+
+A repository's GitHub token is only stored in an OpenShell provider,
+`github-<repo>`, which its sandboxes get; `mbox repo add` (unless
+`--no-credentials`) and `mbox repo set-credentials` ask for it. Use a
+fine-grained personal access token for just that repository, with Contents
+and Pull requests read/write: the `github-rw` provider profile
+(`providers/github-rw.yaml`, imported automatically) lets the sandbox use it
+for anything on github.com the token allows.
+
+A repository can override the VM limits for its sandboxes, e.g.
+`mbox config set repos.multibox.sandbox_vms.max_memory_mib 16384`.
+
+`mbox sandbox create --no-repo --bare <name>` creates a sandbox without a
+repository, named just `<name>`, with the default features and any given with
+`--feature` (e.g. with `--no-default-features`, for testing multibox itself
+inside a VM).
 
 ## Workflow
 
@@ -127,18 +156,15 @@ ctrl + shift - k : /opt/homebrew/bin/kitten @ --to "unix:$(echo /tmp/mykitty-*)"
 
 (If `~/.cargo/bin` isn't in the PATH kitty uses, give the full path to `mbox`.)
 
-## Creating OpenShell profiles providers (manual)
+## Creating the inference provider (manual)
 
-Currently, OpenShell providers and profiles need to be manually created
+The inference provider still needs to be created by hand (repositories'
+GitHub providers are created by `mbox repo`):
 
 ```sh
-# Make sure that ENMAAS_KEY and GITHUB_TOKEN exist in your environment. GITHUB_TOKEN should
-# be a PAT restricted to only read and create pull requests in the project repository
-
+# Make sure that ENMAAS_KEY exists in your environment
 openshell provider profile import --file providers/enmaas.yaml
-openshell provider profile import --file providers/github-rw.yaml
 openshell provider create --name enmaas --type enmaas --from-existing
-openshell provider create --name github-linux-mcp-server --type github-rw --from-existing
 ```
 
 If, say, ENMAAS_KEY changes, then:

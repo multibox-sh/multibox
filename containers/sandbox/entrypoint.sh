@@ -6,19 +6,28 @@ set -euo pipefail
 . "$HOME/.bashrc"
 
 RESUMING=false
-REPO_SHORT=$(basename "$SBOX_REPO")
-REPO_SHORT=${REPO_SHORT%.git}
-
-if [[ -e "$REPO_SHORT" ]] ; then
-    RESUMING=true
-    cd "$REPO_SHORT"
+if [ -z "${SBOX_REPO:-}" ] ; then
+    # A sandbox without a repository (mbox sandbox create --no-repo)
+    if [ -e .mbox-started ] ; then
+        RESUMING=true
+    fi
+    touch .mbox-started
 else
-    gh auth setup-git
-    git clone "$SBOX_REPO"
-    cd "$REPO_SHORT"
+    REPO_SHORT=$(basename "$SBOX_REPO")
+    REPO_SHORT=${REPO_SHORT%.git}
 
-    if [ -n "$SBOX_TASK" ] ; then
-        git checkout -b "$SBOX_TASK" origin/main
+    if [[ -e "$REPO_SHORT" ]] ; then
+        RESUMING=true
+        cd "$REPO_SHORT"
+    else
+        gh auth setup-git
+        git clone "$SBOX_REPO"
+        cd "$REPO_SHORT"
+
+        if [ -n "$SBOX_TASK" ] ; then
+            # The repository's default branch
+            git checkout -b "$SBOX_TASK" origin/HEAD
+        fi
     fi
 fi
 

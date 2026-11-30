@@ -9,7 +9,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::Style;
 
 use super::{dim, draw_frame, highlight, next_key, put, text_len};
+use crate::config::Config;
 use crate::openshell::Sandbox;
+use crate::paths::Dirs;
 use crate::project::Spec;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -169,7 +171,10 @@ pub fn run(
             KeyResult::Quit => return Ok(None),
             KeyResult::Open(name) => return Ok(Some(MenuAction::Open(name))),
             KeyResult::New => {
-                if let Some(spec) = super::form::run(terminal, Spec::default(), menu.existing())? {
+                let repos = Config::load(&Dirs::from_env()?)?.repos();
+                if let Some(spec) =
+                    super::form::run(terminal, Spec::default(), menu.existing(), repos)?
+                {
                     return Ok(Some(MenuAction::Create(spec)));
                 }
             }

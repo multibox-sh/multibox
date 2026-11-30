@@ -18,6 +18,18 @@ pub struct VmImageConfig {
     pub os: String,
 }
 
+/// A repository that sandboxes are created for (`[repos.<name>]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    pub name: String,
+    /// The clone URL, e.g. `https://github.com/owner/repo.git`.
+    pub url: String,
+    /// Prefix for sandbox names (sandbox = `<prefix>-<task>`).
+    pub prefix: String,
+    /// Features its sandboxes get (see [`crate::feature`]).
+    pub features: Vec<String>,
+}
+
 pub struct Config {
     path: PathBuf,
     doc: DocumentMut,
@@ -196,6 +208,85 @@ impl Config {
     }
 }
 
+impl Config {
+    pub fn repo_names(&self) -> Vec<String> {
+        self.doc
+            .get("repos")
+            .and_then(|i| i.as_table_like())
+            .map(|t| t.iter().map(|(k, _)| k.to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn repo(&self, name: &str) -> Option<Repo> {
+        let table = self.item(&["repos".into(), name.into()])?.as_table_like()?;
+        let features = table
+            .get("features")
+            .and_then(|i| i.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Repo {
+            name: name.into(),
+            url: self.get_path(&["repos", name, "url"]).unwrap_or_default(),
+            prefix: self
+                .get_path(&["repos", name, "prefix"])
+                .unwrap_or_default(),
+            features,
+        })
+    }
+
+    /// All repositories, in the order they're configured.
+    pub fn repos(&self) -> Vec<Repo> {
+        self.repo_names()
+            .iter()
+            .filter_map(|n| self.repo(n))
+            .collect()
+    }
+
+    /// Add or replace a repository's url, prefix and features (other
+    /// settings, like quota overrides, are kept).
+    pub fn set_repo(&mut self, repo: &Repo) {
+        let repos = self
+            .doc
+            .entry("repos")
+            .or_insert_with(|| {
+                let mut t = toml_edit::Table::new();
+                t.set_implicit(true);
+                Item::Table(t)
+            })
+            .as_table_like_mut()
+            .expect("repos is a table");
+        let entry = repos.entry(&repo.name).or_insert(toml_edit::table());
+        let table = entry.as_table_like_mut().expect("repo is a table");
+        table.insert("url", toml_edit::value(&repo.url));
+        table.insert("prefix", toml_edit::value(&repo.prefix));
+        let features: toml_edit::Array = repo.features.iter().map(String::as_str).collect();
+        table.insert("features", toml_edit::value(features));
+    }
+
+    /// Remove a repository; returns false if it didn't exist.
+    pub fn remove_repo(&mut self, name: &str) -> bool {
+        let removed = self
+            .doc
+            .get_mut("repos")
+            .and_then(|i| i.as_table_like_mut())
+            .and_then(|t| t.remove(name))
+            .is_some();
+        if self
+            .doc
+            .get("repos")
+            .and_then(|i| i.as_table_like())
+            .is_some_and(|t| t.is_empty())
+        {
+            self.doc.remove("repos");
+        }
+        removed
+    }
+}
+
 fn remove_path(table: &mut dyn TableLike, path: &[String]) -> bool {
     let (first, rest) = path.split_first().unwrap();
     if rest.is_empty() {
@@ -273,6 +364,45 @@ mod tests {
             })
         );
         assert!(c.get("a..b").is_err());
+    }
+
+    #[test]
+    fn repos() {
+        let mut c = config(
+            "# mine\n[repos.a]\nurl = \"u\"\nprefix = \"p\"\nfeatures = [\"tool:make\"]\n\n[repos.a.sandbox_vms]\nmax_count = 5\n",
+        );
+        let a = c.repo("a").unwrap();
+        assert_eq!(
+            a,
+            Repo {
+                name: "a".into(),
+                url: "u".into(),
+                prefix: "p".into(),
+                features: vec!["tool:make".into()]
+            }
+        );
+        let b = Repo {
+            name: "b".into(),
+            url: "https://github.com/o/b.git".into(),
+            prefix: "bb".into(),
+            features: vec![],
+        };
+        c.set_repo(&b);
+        c.set_repo(&Repo {
+            features: vec!["tool:uv".into(), "tool:make".into()],
+            ..a.clone()
+        });
+        assert_eq!(c.repo_names(), ["a", "b"]);
+        assert_eq!(c.repo("a").unwrap().features, ["tool:uv", "tool:make"]);
+        assert_eq!(c.repo("b").unwrap(), b);
+        // Quota overrides survive.
+        assert_eq!(c.get_u64("repos.a.sandbox_vms.max_count", 3).unwrap(), 5);
+        assert!(c.doc.to_string().starts_with("# mine"));
+        assert!(c.remove_repo("a"));
+        assert!(!c.remove_repo("a"));
+        assert!(c.remove_repo("b"));
+        assert!(c.repos().is_empty());
+        assert!(!c.doc.to_string().contains("repos"));
     }
 
     #[test]

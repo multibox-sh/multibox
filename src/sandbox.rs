@@ -18,6 +18,7 @@ use crate::kitty::{Kitty, SHELL_VAR};
 use crate::openshell::{self, list_sandboxes};
 use crate::paths::Dirs;
 use crate::project::Spec;
+use crate::repo;
 use crate::vm::cloudinit::fedora_mirror;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -67,17 +68,15 @@ pub fn create_argv(
     id: &Identity,
     daemon: &DaemonAccess,
 ) -> Result<Argv> {
-    let project = spec
-        .project_info()
-        .ok_or_else(|| anyhow!("Unknown project '{}'", spec.project))?;
     let client = spec.client.ok_or_else(|| anyhow!("No client chosen"))?;
+    let repo_url = spec.repo.as_ref().map_or("", |r| r.url.as_str());
     let env = [
         ("GIT_AUTHOR_NAME", id.name.as_str()),
         ("GIT_AUTHOR_EMAIL", id.email.as_str()),
         ("GIT_COMMITTER_NAME", id.name.as_str()),
         ("GIT_COMMITTER_EMAIL", id.email.as_str()),
         ("SBOX_CLIENT", client.as_str()),
-        ("SBOX_REPO", project.repo),
+        ("SBOX_REPO", repo_url),
         ("SBOX_TASK", spec.slug.as_str()),
         (
             registry::ADDR_ENV,
@@ -93,11 +92,11 @@ pub fn create_argv(
         format!("localhost/{image}"),
         "--policy",
         policy,
-        "--provider",
-        format!("github-{}", spec.project),
-        "--provider",
-        "enmaas",
     ];
+    if let Some(repo) = &spec.repo {
+        args.extend(argv!["--provider", repo::provider_name(&repo.name)]);
+    }
+    args.extend(argv!["--provider", "enmaas"]);
     for (k, v) in env {
         args.extend(argv!["--env", format!("{k}={v}")]);
     }
@@ -198,7 +197,11 @@ pub fn create_sandbox(spec: &Spec, kitty_shell_window: bool) -> Result<i32> {
     // The registry is on disk, so the daemon needn't be running for this.
     let daemon = DaemonAccess {
         port: DAEMON_PORT,
-        token: registry::register(&dirs, &spec.name())?,
+        token: registry::register(
+            &dirs,
+            &spec.name(),
+            spec.repo.as_ref().map(|r| r.name.as_str()),
+        )?,
     };
     let args = create_argv(&openshell, spec, &image, &policy, &identity, &daemon)?;
     echo(&redact(&args, &daemon.token));
@@ -230,6 +233,7 @@ mod tests {
     fn create_command() {
         let spec = Spec {
             project: "linux-mcp-server".into(),
+            repo: Some(crate::project::test_repo()),
             slug: "fix".into(),
             client: Some(Client::Codex),
             ..Spec::default()
@@ -263,6 +267,28 @@ mod tests {
              --env MBOX_DAEMON_TOKEN=secret --no-credential-warnings \
              --name mcp-fix -- /usr/local/bin/entrypoint.sh"
         );
+
+        // Without a repository: no GitHub provider, and nothing to clone.
+        let bare = Spec {
+            no_repo: true,
+            slug: "inner".into(),
+            client: Some(Client::Bare),
+            ..Spec::default()
+        };
+        let text = display(
+            &create_argv(
+                Path::new("openshell"),
+                &bare,
+                "mbox-none-bare",
+                Path::new("/p/inner.yaml"),
+                &id,
+                &daemon,
+            )
+            .unwrap(),
+        );
+        assert!(!text.contains("github-"), "{text}");
+        assert!(text.contains("--env SBOX_REPO= "), "{text}");
+        assert!(text.contains("--name inner "), "{text}");
         assert!(!display(&redact(&args, "secret")).contains("secret"));
     }
 }

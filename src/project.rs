@@ -1,29 +1,10 @@
-//! Known projects, agent clients, and the specification of a sandbox to create.
+//! Agent clients, and the specification of a sandbox to create.
 
 use std::collections::HashSet;
 use std::fmt;
 
+pub use crate::config::Repo;
 use crate::feature;
-
-pub struct Project {
-    pub name: &'static str,
-    pub repo: &'static str,
-    /// Prefix for sandbox names (sandbox = `<prefix>-<task>`).
-    pub prefix: &'static str,
-    /// Features its sandboxes get (see [`crate::feature`]).
-    pub features: &'static [&'static str],
-}
-
-pub const PROJECTS: &[Project] = &[Project {
-    name: "linux-mcp-server",
-    repo: "https://github.com/rhel-lightspeed/linux-mcp-server.git",
-    prefix: "mcp",
-    features: &["tool:make", "tool:node", "tool:uv"],
-}];
-
-pub fn find_project(name: &str) -> Option<&'static Project> {
-    PROJECTS.iter().find(|p| p.name == name)
-}
 
 /// https://github.com/ai-openshell/openshell/issues/4631
 pub const MAX_NAME_LEN: usize = 19;
@@ -73,10 +54,15 @@ pub fn is_valid_slug(slug: &str) -> bool {
         && !slug.ends_with('-')
 }
 
-/// What to create: project, task slug and client.
+/// What to create: repository, task slug and client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spec {
+    /// The repository's name, as given.
     pub project: String,
+    /// The repository's configuration, once found (see [`Spec::resolve`]).
+    pub repo: Option<Repo>,
+    /// A sandbox without a repository (`--no-repo`), named just `slug`.
+    pub no_repo: bool,
     pub slug: String,
     pub client: Option<Client>,
     /// Features beyond the project's, the defaults and the agent's.
@@ -86,31 +72,42 @@ pub struct Spec {
 }
 
 impl Spec {
-    pub fn project_info(&self) -> Option<&'static Project> {
-        find_project(&self.project)
+    /// Look up [`Spec::project`] among `repos`.
+    pub fn resolve(&mut self, repos: &[Repo]) {
+        self.repo = repos.iter().find(|r| r.name == self.project).cloned();
     }
 
-    pub fn prefix(&self) -> &'static str {
-        self.project_info().map_or("", |p| p.prefix)
+    pub fn prefix(&self) -> &str {
+        self.repo.as_ref().map_or("", |r| r.prefix.as_str())
     }
 
     pub fn name(&self) -> String {
-        format!("{}-{}", self.prefix(), self.slug)
+        if self.no_repo {
+            self.slug.clone()
+        } else {
+            format!("{}-{}", self.prefix(), self.slug)
+        }
     }
 
     pub fn max_slug(&self) -> usize {
-        MAX_NAME_LEN.saturating_sub(self.prefix().len() + 1)
+        if self.no_repo {
+            MAX_NAME_LEN
+        } else {
+            MAX_NAME_LEN.saturating_sub(self.prefix().len() + 1)
+        }
     }
 
     /// Description of what's wrong with the spec, or None if it is valid.
     pub fn problem(&self, existing: &HashSet<String>) -> Option<String> {
-        if self.project_info().is_none() {
-            let known: Vec<_> = PROJECTS.iter().map(|p| p.name).collect();
-            return Some(format!(
-                "Unknown project '{}' (known: {})",
-                self.project,
-                known.join(", ")
-            ));
+        if !self.no_repo && self.repo.is_none() {
+            return Some(if self.project.is_empty() {
+                "Choose a repository (see 'mbox repo list'), or --no-repo".into()
+            } else {
+                format!(
+                    "Unknown repository '{}' (see 'mbox repo list')",
+                    self.project
+                )
+            });
         }
         if self.slug.is_empty() {
             return Some("A task name is required".into());
@@ -144,12 +141,7 @@ impl Spec {
     /// The names of the sandbox's features: the project's, the defaults
     /// (unless left out), the agent's, and any others asked for.
     pub fn feature_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .project_info()
-            .map_or(&[][..], |p| p.features)
-            .iter()
-            .map(|f| f.to_string())
-            .collect();
+        let mut names: Vec<String> = self.repo.as_ref().map_or(vec![], |r| r.features.clone());
         if !self.no_default_features {
             names.extend(feature::DEFAULT_FEATURES.iter().map(|f| f.to_string()));
         }
@@ -167,23 +159,41 @@ impl Spec {
         feature::resolve(&self.feature_names())
     }
 
-    /// The name of the sandbox's image: `mbox-<project>-<client>`.
+    /// The name of the sandbox's image: `mbox-<repo>-<client>`, or
+    /// `mbox-none-<client>` without a repository.
     pub fn image_name(&self) -> String {
         let client = self.client.map_or("bare", Client::as_str);
-        format!("mbox-{}-{client}", self.project)
+        let repo = if self.no_repo { "none" } else { &self.project };
+        format!("mbox-{repo}-{client}")
     }
 
-    /// `<project>/<task>` as accepted on the command line.
+    /// `<repo>/<task>` (or just `<name>` without a repository), as
+    /// accepted on the command line.
     pub fn target(&self) -> String {
-        format!("{}/{}", self.project, self.slug)
+        if self.no_repo {
+            self.slug.clone()
+        } else {
+            format!("{}/{}", self.project, self.slug)
+        }
     }
 }
 
-/// Parse `<project>/<task>`.
+/// Parse `<repo>/<task>`.
 pub fn parse_target(target: &str) -> anyhow::Result<(String, String)> {
     match target.split_once('/') {
         Some((project, slug)) => Ok((project.to_string(), slug.to_string())),
-        None => anyhow::bail!("Expected <project>/<task>, got '{target}'"),
+        None => anyhow::bail!("Expected <repo>/<task>, got '{target}'"),
+    }
+}
+
+/// linux-mcp-server's configuration, for tests.
+#[cfg(test)]
+pub fn test_repo() -> Repo {
+    Repo {
+        name: "linux-mcp-server".into(),
+        url: "https://github.com/rhel-lightspeed/linux-mcp-server.git".into(),
+        prefix: "mcp".into(),
+        features: vec!["tool:make".into(), "tool:node".into(), "tool:uv".into()],
     }
 }
 
@@ -194,6 +204,7 @@ mod tests {
     fn spec(slug: &str) -> Spec {
         Spec {
             project: "linux-mcp-server".into(),
+            repo: Some(test_repo()),
             slug: slug.into(),
             client: Some(Client::Claude),
             ..Spec::default()
@@ -234,7 +245,11 @@ mod tests {
         s.client = None;
         assert!(s.problem(&none).unwrap().starts_with("Choose a client"));
         s.project = "nope".into();
-        assert!(s.problem(&none).unwrap().starts_with("Unknown project"));
+        s.resolve(&[test_repo()]);
+        assert!(s.problem(&none).unwrap().starts_with("Unknown repository"));
+        s.project = "linux-mcp-server".into();
+        s.resolve(&[test_repo()]);
+        assert_eq!(s.repo, Some(test_repo()));
 
         let existing: HashSet<String> = ["mcp-x".to_string()].into();
         assert!(spec("x").problem(&existing).unwrap().contains("exists"));
@@ -271,6 +286,33 @@ mod tests {
             s.problem(&HashSet::new())
                 .unwrap()
                 .contains("Unknown feature")
+        );
+    }
+
+    #[test]
+    fn no_repo() {
+        let s = Spec {
+            no_repo: true,
+            slug: "inner-test".into(),
+            client: Some(Client::Bare),
+            no_default_features: true,
+            ..Spec::default()
+        };
+        assert_eq!(s.problem(&HashSet::new()), None);
+        assert_eq!(s.name(), "inner-test");
+        assert_eq!(s.target(), "inner-test");
+        assert_eq!(s.image_name(), "mbox-none-bare");
+        assert_eq!(s.max_slug(), MAX_NAME_LEN);
+        assert!(s.features().unwrap().is_empty());
+        let without = Spec {
+            no_repo: false,
+            ..s
+        };
+        assert!(
+            without
+                .problem(&HashSet::new())
+                .unwrap()
+                .contains("--no-repo")
         );
     }
 

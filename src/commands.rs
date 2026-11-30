@@ -7,12 +7,13 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::argv;
 use crate::cli::{
-    ClientArgs, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs, SelectArgs, VmCommand,
-    VmimageCommand,
+    ClientArgs, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs, RepoCommand, SelectArgs,
+    VmCommand, VmimageCommand,
 };
 use crate::config::Config;
 use crate::daemon::{self, client, protocol};
 use crate::exec::find_exe;
+use crate::feature;
 use crate::image::ensure_image;
 use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
 use crate::openshell::{self, list_sandboxes};
@@ -83,6 +84,9 @@ fn launch_create_window(kitty: &Kitty, spec: &Spec) -> Result<()> {
         "--kitty-shell-window",
         format!("--{client}"),
     ];
+    if spec.no_repo {
+        cmd.push("--no-repo".into());
+    }
     for f in &spec.features {
         cmd.extend(argv!["--feature", f]);
     }
@@ -94,20 +98,57 @@ fn launch_create_window(kitty: &Kitty, spec: &Spec) -> Result<()> {
     kitty.set_layouts(&format!("window_id:{window_id}"))
 }
 
+pub fn repo(cmd: &RepoCommand) -> Result<i32> {
+    let dirs = Dirs::from_env()?;
+    match cmd {
+        RepoCommand::Add {
+            prefix,
+            features,
+            no_credentials,
+            name,
+            url,
+        } => crate::repo::add(
+            &dirs,
+            name,
+            url,
+            prefix.as_deref(),
+            features,
+            !no_credentials,
+        )?,
+        RepoCommand::List => crate::repo::list(&dirs)?,
+        RepoCommand::SetFeatures { name, features } => {
+            crate::repo::set_features(&dirs, name, features)?
+        }
+        RepoCommand::SetCredentials { name } => crate::repo::set_credentials(name)?,
+        RepoCommand::Delete { name } => crate::repo::delete(&dirs, name)?,
+    }
+    Ok(0)
+}
+
 /// `mbox sandbox build-image`
-pub fn build_image(project: &str, client: &ClientArgs, features: &FeatureArgs) -> Result<i32> {
-    let spec = Spec {
-        project: project.into(),
+pub fn build_image(
+    project: Option<&str>,
+    client: &ClientArgs,
+    features: &FeatureArgs,
+) -> Result<i32> {
+    let mut spec = Spec {
+        project: project.unwrap_or_default().into(),
+        no_repo: project.is_none(),
         client: Some(client.client().unwrap_or(Client::Bare)),
         features: features.features.clone(),
         no_default_features: features.no_default_features,
         ..Spec::default()
     };
-    if spec.project_info().is_none() {
-        bail!("Unknown project '{project}'");
-    }
     let dirs = Dirs::from_env()?;
-    let mirror = fedora_mirror(&Config::load(&dirs)?)?;
+    let config = Config::load(&dirs)?;
+    spec.resolve(&config.repos());
+    if let Some(project) = project
+        && spec.repo.is_none()
+    {
+        bail!("Unknown repository '{project}' (see 'mbox repo list')");
+    }
+    feature::validate(&spec.features)?;
+    let mirror = fedora_mirror(&config)?;
     let image = spec.image_name();
     ensure_image(&dirs, &image, &spec.features()?, mirror.as_deref())?;
     println!("{image}");
@@ -117,25 +158,41 @@ pub fn build_image(project: &str, client: &ClientArgs, features: &FeatureArgs) -
 pub fn sandbox_create(args: &CreateArgs) -> Result<i32> {
     let mut spec = Spec {
         client: args.client.client(),
+        no_repo: args.no_repo,
         features: args.features.features.clone(),
         no_default_features: args.features.no_default_features,
         ..Spec::default()
     };
     if let Some(target) = &args.target {
-        (spec.project, spec.slug) = parse_target(target)?;
+        if args.no_repo {
+            if target.contains('/') {
+                bail!("With --no-repo, give just a name for the sandbox, not <repo>/<task>");
+            }
+            spec.slug = target.clone();
+        } else {
+            (spec.project, spec.slug) = parse_target(target)?;
+        }
     }
+    let repos = Config::load(&Dirs::from_env()?)?.repos();
+    spec.resolve(&repos);
 
     if args.interactive {
+        if args.no_repo {
+            bail!("--interactive doesn't support --no-repo");
+        }
         if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
             bail!("--interactive needs a terminal");
         }
         let existing = existing_names(&find_exe("openshell")?)?;
-        match tui::with_terminal(|t| tui::form::run(t, spec, existing))? {
+        match tui::with_terminal(|t| tui::form::run(t, spec, existing, repos))? {
             Some(s) => spec = s,
             None => return Ok(0),
         }
     } else if args.target.is_none() || spec.client.is_none() {
-        bail!("Specify --claude, --codex or --bare and <project>/<task> (or use -i)");
+        bail!(
+            "Specify --claude, --codex or --bare and <repo>/<task> (or --no-repo and a name; \
+             or use -i)"
+        );
     }
 
     create_sandbox(&spec, args.kitty_shell_window)

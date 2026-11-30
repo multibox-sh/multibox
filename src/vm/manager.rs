@@ -115,7 +115,8 @@ impl Scope {
     }
 }
 
-/// Per-sandbox limits, from `sandbox_vms.*` in multibox.toml.
+/// Per-sandbox limits, from `sandbox_vms.*` in multibox.toml, overridden
+/// for a repository's sandboxes by `repos.<repo>.sandbox_vms.*`.
 #[derive(Debug, PartialEq, Eq)]
 struct Limits {
     count: u64,
@@ -124,12 +125,27 @@ struct Limits {
 }
 
 impl Limits {
-    fn load(config: &Config) -> Result<Limits> {
+    fn load(config: &Config, repo: Option<&str>) -> Result<Limits> {
+        let get = |key: &str, default: u64| -> Result<u64> {
+            let global = config.get_u64(&format!("sandbox_vms.{key}"), default)?;
+            match repo {
+                Some(repo) => config.get_u64(&format!("repos.{repo}.sandbox_vms.{key}"), global),
+                None => Ok(global),
+            }
+        };
         Ok(Limits {
-            count: config.get_u64("sandbox_vms.max_count", 3)?,
-            memory_mib: config.get_u64("sandbox_vms.max_memory_mib", 8192)?,
-            disk_gib: config.get_u64("sandbox_vms.max_disk_gib", 60)?,
+            count: get("max_count", 3)?,
+            memory_mib: get("max_memory_mib", 8192)?,
+            disk_gib: get("max_disk_gib", 60)?,
         })
+    }
+
+    /// The limits for `owner`'s VMs.
+    fn for_owner(dirs: &Dirs, config: &Config, owner: &Owner) -> Result<Limits> {
+        Limits::load(
+            config,
+            registry::repo_of(dirs, &owner.sandbox_name).as_deref(),
+        )
     }
 }
 
@@ -308,8 +324,9 @@ impl Manager {
         let memory_mib = options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB);
         let cpus = options.cpus.unwrap_or(DEFAULT_CPUS);
         check_resources(memory_mib, cpus)?;
-        if matches!(scope, Scope::Sandbox(_)) {
-            check_memory_limit(&Limits::load(&config)?, memory_mib)?;
+        if let Scope::Sandbox(sandbox) = scope {
+            let repo = registry::repo_of(dirs, &sandbox.name);
+            check_memory_limit(&Limits::load(&config, repo.as_deref())?, memory_mib)?;
         }
         if options.nested {
             backend.check_nested()?;
@@ -380,7 +397,7 @@ impl Manager {
 
     /// Check that `owner` may create another VM; the caller holds the quota lock.
     fn check_create_quota(&self, config: &Config, owner: &Owner) -> Result<()> {
-        let limits = Limits::load(config)?;
+        let limits = Limits::for_owner(&self.dirs, config, owner)?;
         let owned: Vec<VmRecord> = records(&self.dirs)?
             .into_iter()
             .filter(|r| {
@@ -410,7 +427,7 @@ impl Manager {
     /// Check that `owner` may start a VM with `memory_mib`; the caller
     /// holds the quota lock.
     fn check_start_quota(&self, owner: &Owner, memory_mib: u64) -> Result<()> {
-        let limits = Limits::load(&Config::load(&self.dirs)?)?;
+        let limits = Limits::for_owner(&self.dirs, &Config::load(&self.dirs)?, owner)?;
         let (count, used) = self
             .running
             .lock()
@@ -448,8 +465,9 @@ impl Manager {
         let memory_mib = memory_mib.unwrap_or(rec.memory_mib);
         let cpus = cpus.unwrap_or(rec.cpus);
         check_resources(memory_mib, cpus)?;
-        if rec.owner.is_some() {
-            check_memory_limit(&Limits::load(&Config::load(&self.dirs)?)?, memory_mib)?;
+        if let Some(owner) = &rec.owner {
+            let limits = Limits::for_owner(&self.dirs, &Config::load(&self.dirs)?, owner)?;
+            check_memory_limit(&limits, memory_mib)?;
         }
         rec.memory_mib = memory_mib;
         rec.cpus = cpus;
@@ -975,7 +993,7 @@ mod tests {
             fs::create_dir_all(dirs.vm(&r.slug)).unwrap();
             write_record(&dirs, &r).unwrap();
         }
-        let token = registry::register(&dirs, "mcp-gone").unwrap();
+        let token = registry::register(&dirs, "mcp-gone", None).unwrap();
         let mgr = Manager::new(dirs.clone());
         assert!(mgr.has_sandbox_state().unwrap());
         let live = [openshell::Sandbox {
@@ -1041,7 +1059,7 @@ mod tests {
         let (_tmp, dirs) = test_dirs();
         let mut config = Config::load(&dirs).unwrap();
         assert_eq!(
-            Limits::load(&config).unwrap(),
+            Limits::load(&config, None).unwrap(),
             Limits {
                 count: 3,
                 memory_mib: 8192,
@@ -1049,7 +1067,17 @@ mod tests {
             }
         );
         config.set("sandbox_vms.max_count", "1").unwrap();
-        assert_eq!(Limits::load(&config).unwrap().count, 1);
+        assert_eq!(Limits::load(&config, None).unwrap().count, 1);
+        // A repository's override.
+        config
+            .set("repos.multibox.sandbox_vms.max_memory_mib", "16384")
+            .unwrap();
+        let limits = Limits::load(&config, Some("multibox")).unwrap();
+        assert_eq!((limits.count, limits.memory_mib), (1, 16384));
+        assert_eq!(
+            Limits::load(&config, Some("other")).unwrap().memory_mib,
+            8192
+        );
     }
 
     #[test]
@@ -1090,7 +1118,7 @@ mod tests {
             .insert("c".into(), fake("id-1", 2048));
         assert!(mgr.check_start_quota(&owner, 2048).is_ok());
         assert!(mgr.check_start_quota(&owner, 4096).is_err());
-        let limits = Limits::load(&Config::load(&mgr.dirs).unwrap()).unwrap();
+        let limits = Limits::load(&Config::load(&mgr.dirs).unwrap(), None).unwrap();
         assert!(check_memory_limit(&limits, 8192).is_ok());
         assert!(check_memory_limit(&limits, 8193).is_err());
     }
