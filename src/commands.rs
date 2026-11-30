@@ -19,7 +19,7 @@ use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
 use crate::openshell::{self, list_sandboxes};
 use crate::paths::Dirs;
 use crate::project::{Client, Spec, parse_target};
-use crate::sandbox::{create_sandbox, existing_names};
+use crate::sandbox::{Attach, create_sandbox, existing_names};
 use crate::tui::{self, select::MenuAction};
 use crate::vm::cloudinit::fedora_mirror;
 use crate::{vm, vmimage};
@@ -195,7 +195,14 @@ pub fn sandbox_create(args: &CreateArgs) -> Result<i32> {
         );
     }
 
-    create_sandbox(&spec, args.kitty_shell_window)
+    let attach = if args.detach {
+        Attach::Detach
+    } else if args.kitty_shell_window {
+        Attach::KittyShellWindow
+    } else {
+        Attach::Terminal
+    };
+    create_sandbox(&spec, attach)
 }
 
 pub fn vm(cmd: &VmCommand) -> Result<i32> {

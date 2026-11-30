@@ -100,15 +100,20 @@ ssh dev.mbox.test 'mbox daemon stop; mbox daemon run'
 
 Then try things in the dev VM over ssh. A minimal inner sandbox (no
 repository, no agent, no default features) is quick to build and enough to
-exercise most of multibox:
+exercise most of multibox. Without a terminal (as an agent), create it with
+`--detach`, and run commands in it with `openshell sandbox exec`:
 
 ```sh
-ssh -t dev.mbox.test mbox sandbox create --no-repo --no-default-features --bare t1
+ssh dev.mbox.test mbox sandbox create --no-repo --no-default-features --bare --detach t1
+ssh dev.mbox.test 'openshell sandbox exec t1 -- bash -lc "mbox vm list"'
 ```
 
 From inside it, `mbox vm create -i <image> v1` makes an inner VM (with the
 qemu backend, from the attached image). Inner VMs are nested a level deeper,
 so they're slower to boot than the dev VM.
+
+The bare image is minimal (no `pkill`, for one). `openshell sandbox
+delete t1` deletes the sandbox, and its VMs within a minute.
 
 The inner multibox's sandboxes and VMs can only reach what the dev VM can,
 so anything they need has to be allowed at both levels (the Fedora mirror
