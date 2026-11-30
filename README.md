@@ -162,16 +162,23 @@ The inference provider still needs to be created by hand (repositories'
 GitHub providers are created by `mbox repo`):
 
 ```sh
-# Make sure that ENMAAS_KEY exists in your environment
-openshell provider profile import --file providers/enmaas.yaml
+# Make sure that ENMAAS_KEY exists in your environment. The provider holds
+# the key twice (OpenShell only places each credential one way): as a bearer
+# token, and as x-api-key for the Anthropic API (Claude Code).
+export ENMAAS_ANTHROPIC_KEY=$ENMAAS_KEY
+openshell profile import --file providers/enmaas.yaml
 openshell provider create --name enmaas --type enmaas --from-existing
 ```
 
 If, say, ENMAAS_KEY changes, then:
 
 ```
-openshell provider update --name enmaas --from-existing
+ENMAAS_ANTHROPIC_KEY=$ENMAAS_KEY openshell provider update enmaas --from-existing
 ```
+
+After changing `providers/enmaas.yaml`, update the gateway's copy: export it
+(`openshell profile export enmaas`) to get its `resource_version`, add that
+to a copy of the file, and `openshell profile update --file <copy> enmaas`.
 
 ## Virtual machines
 

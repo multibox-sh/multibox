@@ -4,16 +4,26 @@ description: Red Hat Engineering Model as a Service
 category: agent
 inference_capable: true
 
+# Each credential may only be placed where its auth_style says (OpenShell
+# 0.1.8 and later), and EnMaas takes the same key as a bearer token for the
+# OpenAI-style API and as x-api-key for the Anthropic API. So the key is
+# two credentials, from two environment variables with the same value.
 credentials:
   - name: api_key
-    description: EnMaas API key
+    description: EnMaas API key, as a bearer token (OpenAI-style API, Codex)
     env_vars: [ENMAAS_KEY]
     required: true
     auth_style: bearer
     header_name: authorization
+  - name: anthropic_api_key
+    description: The same EnMaas API key, as x-api-key (Anthropic API, Claude Code)
+    env_vars: [ENMAAS_ANTHROPIC_KEY]
+    required: true
+    auth_style: header
+    header_name: x-api-key
 
 discovery:
-  credentials: [api_key]
+  credentials: [api_key, anthropic_api_key]
 
 endpoints:
   - host: api.enmaas.devshift.net
