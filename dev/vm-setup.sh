@@ -15,6 +15,14 @@
 #                     are skipped if there's none
 #   OPENSHELL_VERSION the OpenShell release to install (default: the one the
 #                     host uses, so the inner multibox is tested against it)
+#   OPENSHELL_RPMS    a directory with the openshell and openshell-gateway
+#                     RPMs to install. A sandbox's VMs can't reach github.com,
+#                     so download them in the sandbox and copy them in:
+#                       gh release download v0.1.4 -R NVIDIA/OpenShell \
+#                           -p 'openshell-0.1.4-1.fc44.aarch64.rpm' \
+#                           -p 'openshell-gateway-0.1.4-1.fc44.aarch64.rpm'
+#                     Without it, they're downloaded from GitHub (which works
+#                     in a VM on the host).
 
 set -euo pipefail
 
@@ -64,12 +72,18 @@ fi
 # --- OpenShell ---
 
 if ! rpm -q openshell-gateway >/dev/null 2>&1; then
-    step "Installing OpenShell $OPENSHELL_VERSION"
-    base=https://github.com/NVIDIA/OpenShell/releases/download/v$OPENSHELL_VERSION
     # Only built for one Fedora release, but they're static enough.
-    sudo dnf -y -q install \
-        "$base/openshell-$OPENSHELL_VERSION-1.fc44.$ARCH.rpm" \
-        "$base/openshell-gateway-$OPENSHELL_VERSION-1.fc44.$ARCH.rpm"
+    rpms=("openshell-$OPENSHELL_VERSION-1.fc44.$ARCH.rpm"
+          "openshell-gateway-$OPENSHELL_VERSION-1.fc44.$ARCH.rpm")
+    if [ -n "${OPENSHELL_RPMS:-}" ]; then
+        step "Installing OpenShell from $OPENSHELL_RPMS"
+        sources=("${rpms[@]/#/$OPENSHELL_RPMS/}")
+    else
+        step "Installing OpenShell $OPENSHELL_VERSION from GitHub"
+        base=https://github.com/NVIDIA/OpenShell/releases/download/v$OPENSHELL_VERSION
+        sources=("${rpms[@]/#/$base/}")
+    fi
+    sudo dnf -y -q install "${sources[@]}"
 fi
 
 # The gateway is a user service, and must keep running without a login.

@@ -62,6 +62,58 @@ Running our own VM instead of podman machine, or running attached VMs
 nested inside podman machine, would also shorten the path, but either seems
 excessive.
 
+### Inspected (L7) VM egress
+
+A sandbox's VM egress is all L4 (`tls: skip`) today: gvproxy's connections
+pass through the sandbox's proxy untouched. That was needed for RHEL (the
+CDN authenticates the guest's entitlement client certificate, and the guest
+doesn't trust the proxy's CA), but for everything else what we want is
+read-only (GET/HEAD) HTTP access, which needs inspection. L4 also runs into
+OpenShell's policy validation:
+
+- A host:port can't be in two rules with different TLS or protocol settings
+  ("network endpoint ambiguity"). So VM egress can't include a host that the
+  sandbox's own rules inspect: `tool:rust`'s crates.io rule had to become
+  `tls: skip` too, and `github.com` (L7 in `github_ssh_over_https`, and in a
+  repository's provider) can't be VM egress at all. The dev VM gets
+  OpenShell's release RPMs by `gh release download` in the sandbox instead
+  (`dev/vm-setup.sh`).
+- An L4 endpoint for a host a provider has credentials for is refused unless
+  it sets `allow_uninspected_credentials: true`.
+
+Plan:
+
+- VM egress becomes inspected and read-only (`protocol: rest`, `access:
+  read-only`) by default; only `vm-egress:rhel` stays `tls: skip`.
+- VMs trust their sandbox's proxy CA. The CA reportedly changes when a
+  sandbox is stopped and started, so VMs need updating, not just setting up
+  at creation:
+  - the sandbox's entrypoint runs something like `mbox vm update-proxy-ca`,
+    sending the current CA to the daemon, which stores it for the
+    sandbox's VMs
+  - the daemon passes it to each VM at start, as another SMBIOS credential
+    (`mbox.proxy-ca`), and a VM whose CA changed while it was running is
+    stopped (as it would be anyway, if the daemon noticed the sandbox
+    stopping)
+  - in the guest, a systemd unit (set up by cloud-init) installs the
+    credential into `/etc/pki/ca-trust/source/anchors/` and runs
+    `update-ca-trust` early in boot
+
+Research first:
+
+- Does stopping and starting a sandbox really give it a new proxy CA? Where
+  is the CA in the sandbox?
+- Do OpenShell's L7 rules work for gvproxy's connections like any other
+  process's?
+- How long can an SMBIOS type 11 string be, with krunkit, qemu and systemd
+  (a PEM certificate is 1–2 KB; `io.systemd.credential.binary:` takes
+  base64)?
+- Does what the VM runs use the system CA bundle? dnf, podman and cargo do
+  on Fedora; Python's `certifi` and anything with its own bundle don't.
+- Do the read-only rules allow what VM workloads do: container registry
+  token requests (GET) and HEAD requests for image layers, dnf's range
+  requests, redirects to CDNs (each CDN host needs its own entry)?
+
 ### Proxy for RHEL packages
 
 We care specifically about RHEL VMs, so they need to be able to install packages. We don't really want to just hand the sandbox an org ID and activation key.

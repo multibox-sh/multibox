@@ -122,11 +122,14 @@ pub const FEATURES: &[Feature] = &[
         name: "tool:rust",
         description: "Rust (Fedora's cargo, rustc, clippy, rustfmt), with access to crates.io",
         packages: &["cargo", "rustc", "clippy", "rustfmt", "gcc"],
+        // tls: skip, like VM egress to the same hosts (vm-egress:crates.io):
+        // OpenShell refuses a host:port with different TLS handling in two
+        // rules.
         policy: r#"  crates_io:
     name: crates-io
     endpoints:
-      - { host: index.crates.io, port: 443 }
-      - { host: static.crates.io, port: 443 }
+      - { host: index.crates.io, port: 443, tls: skip }
+      - { host: static.crates.io, port: 443, tls: skip }
     binaries:
       - { path: /usr/bin/cargo }
 "#,
@@ -189,15 +192,14 @@ pub const FEATURES: &[Feature] = &[
         vm_egress: &["registry.fedoraproject.org"],
         ..NONE
     },
+    // Not github.com, for OpenShell's release RPMs: the sandbox's own rules
+    // for github.com are L7, and OpenShell refuses a host:port with
+    // different TLS handling in two rules. Download them in the sandbox
+    // instead (see dev/vm-setup.sh).
     Feature {
         name: "vm-egress:openshell",
-        description: "VMs: OpenShell's releases (GitHub) and images (ghcr.io)",
-        vm_egress: &[
-            "github.com",
-            "release-assets.githubusercontent.com",
-            "ghcr.io",
-            "pkg-containers.githubusercontent.com",
-        ],
+        description: "VMs: OpenShell's images (ghcr.io)",
+        vm_egress: &["ghcr.io", "pkg-containers.githubusercontent.com"],
         ..NONE
     },
 ];
@@ -377,6 +379,16 @@ network_policies:
               path: "/**/git-receive-pack"
     binaries:
       - { path: /usr/bin/git }
+
+  github_downloads:
+    # Release assets etc., for gh (e.g. gh release download), which only
+    # gets github.com and api.github.com from the repository's provider.
+    name: github-downloads
+    endpoints:
+      - { host: objects.githubusercontent.com, port: 443 }
+      - { host: release-assets.githubusercontent.com, port: 443 }
+    binaries:
+      - { path: /usr/bin/gh }
 "#;
 
 /// The sandbox's policy. `mirror_host` is the Fedora mirror's host, which
@@ -460,6 +472,42 @@ mod tests {
         }
         validate(DEFAULT_FEATURES).unwrap();
         assert!(validate(&["tool:nope"]).is_err());
+    }
+
+    /// The endpoint lines for `host` in a policy snippet.
+    fn endpoint_lines<'a>(policy: &'a str, host: &str) -> Vec<&'a str> {
+        let mut lines: Vec<&str> = policy.lines().collect();
+        // Multi-line endpoints: just check that their host isn't there.
+        lines.retain(|l| {
+            l.contains(&format!("host: {host},"))
+                || l.trim_end().ends_with(&format!("host: {host}"))
+        });
+        lines
+    }
+
+    #[test]
+    fn vm_egress_doesnt_conflict() {
+        // OpenShell refuses a host:port with different TLS handling in two
+        // rules, and VM egress is tls: skip.
+        for vm in FEATURES {
+            for host in vm.vm_egress {
+                assert!(
+                    endpoint_lines(POLICY_HEAD, host).is_empty(),
+                    "{host} ({}) is in the fixed policy",
+                    vm.name
+                );
+                for f in FEATURES {
+                    for line in endpoint_lines(f.policy, host) {
+                        assert!(
+                            line.contains("tls: skip"),
+                            "{host} ({}) is in {}'s policy without tls: skip",
+                            vm.name,
+                            f.name
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

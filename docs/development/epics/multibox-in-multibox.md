@@ -364,9 +364,12 @@ features. Every VM in the sandbox gets that egress, which is fine here:
 - the Fedora mirror
 - `registry.fedoraproject.org` (inner sandbox base image)
 - crates.io (`index.crates.io`, `static.crates.io`) for the inner client build
-- OpenShell: the release RPMs from GitHub (`github.com` and
-  `release-assets.githubusercontent.com`), plus the images the gateway
-  pulls on first sandbox create. 0.1.4 pulls
+- OpenShell: the images the gateway pulls on first sandbox create. (Not its
+  release RPMs: `github.com` can't be VM egress, since the sandbox's own
+  rules for it are L7 and OpenShell refuses a host:port with different TLS
+  handling in two rules. They're downloaded in the sandbox with `gh release
+  download` and copied in; `OPENSHELL_RPMS` in `dev/vm-setup.sh`. See
+  "Inspected (L7) VM egress" in future-work.md.) 0.1.4 pulls
   `ghcr.io/nvidia/openshell/supervisor:0.1.4` and
   `ghcr.io/nvidia/openshell/sandbox:0.1.4` (`ghcr.io` and
   `pkg-containers.githubusercontent.com`). 0.1.10 uses `quay.io/ai-openshell`
