@@ -1,6 +1,7 @@
 //! Creating sandboxes.
 
 use std::collections::HashSet;
+use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -67,6 +68,7 @@ pub fn create_argv(
     policy: &Path,
     id: Option<&Identity>,
     daemon: &DaemonAccess,
+    attach: Attach,
 ) -> Result<Argv> {
     let client = spec.client.ok_or_else(|| anyhow!("No client chosen"))?;
     let repo_url = spec.repo.as_ref().map_or("", |r| r.url.as_str());
@@ -96,6 +98,11 @@ pub fn create_argv(
         "--policy",
         policy,
     ];
+    if attach == Attach::Detach {
+        // The main process (a shell or an agent) is interactive, and whoever
+        // connects later should find it on a terminal, not on pipes.
+        args.extend(argv!["--detach", "--tty"]);
+    }
     if let Some(repo) = &spec.repo {
         args.extend(argv!["--provider", repo::provider_name(&repo.name)]);
     }
@@ -171,17 +178,39 @@ fn add_shell_when_ready(openshell: PathBuf, kitten: PathBuf, name: String, windo
     }
 }
 
-/// Create the sandbox described by `spec`. Without `kitty_shell_window`
-/// this execs `openshell sandbox create` and only returns on error; with
-/// it, the create runs as a child while a shell window is added to the
-/// current kitty tab once the sandbox is Ready. Returns the exit status.
-pub fn create_sandbox(spec: &Spec, kitty_shell_window: bool) -> Result<i32> {
+/// What `mbox sandbox create` does once the sandbox is created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attach {
+    /// Attach this terminal to the sandbox's main process.
+    Terminal,
+    /// Attach, and add a shell window to the current kitty tab once the
+    /// sandbox is Ready.
+    KittyShellWindow,
+    /// Don't attach (`--detach`).
+    Detach,
+}
+
+/// Create the sandbox described by `spec`. With [`Attach::Terminal`] this
+/// execs `openshell sandbox create` and only returns on error; otherwise
+/// the create runs as a child. Returns the exit status.
+pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
+    // Attached without a terminal, openshell would wait for good: the main
+    // process gets pipes that the supervisor keeps open (so that clients
+    // can come and go), so the shell or agent never sees the end of its
+    // input and never exits.
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if attach != Attach::Detach && !terminal {
+        bail!(
+            "Creating a sandbox attaches to it, which needs a terminal; use --detach to \
+             create it without attaching"
+        );
+    }
     let openshell = find_exe("openshell")?;
     if let Some(problem) = spec.problem(&existing_names(&openshell)?) {
         bail!(problem);
     }
 
-    let kitty = if kitty_shell_window {
+    let kitty = if attach == Attach::KittyShellWindow {
         let kitten = find_exe("kitten")?;
         let window_id = std::env::var("KITTY_WINDOW_ID")
             .ok()
@@ -222,9 +251,17 @@ pub fn create_sandbox(spec: &Spec, kitty_shell_window: bool) -> Result<i32> {
         &policy,
         identity.as_ref(),
         &daemon,
+        attach,
     )?;
     echo(&redact(&args, &daemon.token));
 
+    if attach == Attach::Detach {
+        let status = command(&args).status().context("Failed to run openshell")?;
+        if status.success() {
+            println!("Connect with: openshell sandbox connect {}", spec.name());
+        }
+        return Ok(status.code().unwrap_or(1));
+    }
     let Some((kitten, window_id)) = kitty else {
         let err = command(&args).exec();
         return Err(err).context("Failed to run openshell");
@@ -272,6 +309,7 @@ mod tests {
             Path::new("/p/mcp-fix.yaml"),
             Some(&id),
             &daemon,
+            Attach::Terminal,
         )
         .unwrap();
         assert_eq!(
@@ -302,6 +340,7 @@ mod tests {
                 Path::new("/p/inner.yaml"),
                 None,
                 &daemon,
+                Attach::Terminal,
             )
             .unwrap(),
         );
@@ -312,5 +351,21 @@ mod tests {
         assert!(text.contains("--env SBOX_REPO= "), "{text}");
         assert!(text.contains("--name inner "), "{text}");
         assert!(!display(&redact(&args, "secret")).contains("secret"));
+
+        // Detached, on a terminal of its own.
+        let detached = display(
+            &create_argv(
+                Path::new("openshell"),
+                &bare,
+                "mbox-none-bare",
+                Path::new("/p/inner.yaml"),
+                None,
+                &daemon,
+                Attach::Detach,
+            )
+            .unwrap(),
+        );
+        assert!(detached.contains(" --detach --tty "), "{detached}");
+        assert!(!text.contains("--detach"), "{text}");
     }
 }

@@ -71,6 +71,9 @@ mbox repo add --prefix mcp --feature tool:uv --feature tool:node --feature tool:
 mbox sandbox create --claude linux-mcp-server/fix-the-bug
 # ... or fill in the details in a form
 mbox sandbox create -i
+# ... or start it in the background, and connect later
+mbox sandbox create --claude --detach linux-mcp-server/fix-the-bug
+openshell sandbox connect mcp-fix-the-bug
 
 # Pick a sandbox and open it in kitty (see below)
 mbox select --kitty

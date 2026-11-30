@@ -244,8 +244,13 @@ pub struct CreateArgs {
     #[arg(value_name = "REPO/TASK")]
     pub target: Option<String>,
 
+    /// Don't attach to the sandbox once it's created (without this, a
+    /// terminal is needed); connect later with 'openshell sandbox connect'
+    #[arg(long, short = 'd')]
+    pub detach: bool,
+
     /// Internal: add a shell window to the current kitty tab once ready
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, conflicts_with = "detach")]
     pub kitty_shell_window: bool,
 }
 
