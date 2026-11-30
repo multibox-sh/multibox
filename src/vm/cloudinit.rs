@@ -42,6 +42,34 @@ pub fn fedora_mirror(config: &Config) -> Result<Option<String>> {
     Ok(Some(url.to_string()))
 }
 
+/// Repo files for `/etc/yum.repos.d/` that use `mirror` for the `fedora`
+/// and `updates` repositories, as (file name, contents). Also used for
+/// sandbox images.
+pub fn fedora_repo_files(mirror: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "fedora.repo",
+            fedora_repo(
+                "fedora",
+                "Fedora $releasever - $basearch",
+                &format!("{mirror}/releases/$releasever/Everything/$basearch/os/"),
+            ),
+        ),
+        (
+            "fedora-updates.repo",
+            fedora_repo(
+                "updates",
+                "Fedora $releasever - $basearch - Updates",
+                &format!("{mirror}/updates/$releasever/Everything/$basearch/"),
+            ),
+        ),
+    ]
+}
+
+/// Disables the openh264 repository, which is only available through
+/// mirrormanager.
+pub const DISABLE_OPENH264: &str = "dnf config-manager setopt fedora-cisco-openh264.enabled=0";
+
 /// A repo file for `/etc/yum.repos.d/`, replacing the one of the same name
 /// that Fedora ships in `/usr/share/dnf5/repos.d/`: the same repository,
 /// but from `baseurl` (and without `countme`, which is for
@@ -108,29 +136,16 @@ pub fn user_data(hostname: &str, ssh_key: &str, os: &Os) -> String {
         Os::Fedora {
             mirror: Some(mirror),
         } => {
-            doc["write_files"] = json!([
-                {
-                    "path": "/etc/yum.repos.d/fedora.repo",
-                    "content": fedora_repo(
-                        "fedora",
-                        "Fedora $releasever - $basearch",
-                        &format!("{mirror}/releases/$releasever/Everything/$basearch/os/"),
-                    ),
-                },
-                {
-                    "path": "/etc/yum.repos.d/fedora-updates.repo",
-                    "content": fedora_repo(
-                        "updates",
-                        "Fedora $releasever - $basearch - Updates",
-                        &format!("{mirror}/updates/$releasever/Everything/$basearch/"),
-                    ),
-                },
-            ]);
-            // Only available through mirrormanager.
-            doc["runcmd"].as_array_mut().unwrap().insert(
-                0,
-                "dnf config-manager setopt fedora-cisco-openh264.enabled=0".into(),
-            );
+            doc["write_files"] = fedora_repo_files(mirror)
+                .iter()
+                .map(|(name, content)| {
+                    json!({"path": format!("/etc/yum.repos.d/{name}"), "content": content})
+                })
+                .collect();
+            doc["runcmd"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, DISABLE_OPENH264.into());
         }
     }
     format!(

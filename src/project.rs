@@ -3,17 +3,22 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use crate::feature;
+
 pub struct Project {
     pub name: &'static str,
     pub repo: &'static str,
     /// Prefix for sandbox names (sandbox = `<prefix>-<task>`).
     pub prefix: &'static str,
+    /// Features its sandboxes get (see [`crate::feature`]).
+    pub features: &'static [&'static str],
 }
 
 pub const PROJECTS: &[Project] = &[Project {
     name: "linux-mcp-server",
     repo: "https://github.com/rhel-lightspeed/linux-mcp-server.git",
     prefix: "mcp",
+    features: &["tool:make", "tool:node", "tool:uv"],
 }];
 
 pub fn find_project(name: &str) -> Option<&'static Project> {
@@ -74,6 +79,10 @@ pub struct Spec {
     pub project: String,
     pub slug: String,
     pub client: Option<Client>,
+    /// Features beyond the project's, the defaults and the agent's.
+    pub features: Vec<String>,
+    /// Leave out [`feature::DEFAULT_FEATURES`].
+    pub no_default_features: bool,
 }
 
 impl Spec {
@@ -126,7 +135,42 @@ impl Spec {
         if existing.contains(&name) {
             return Some(format!("Sandbox '{name}' already exists"));
         }
+        if let Err(e) = feature::validate(&self.features) {
+            return Some(e.to_string());
+        }
         None
+    }
+
+    /// The names of the sandbox's features: the project's, the defaults
+    /// (unless left out), the agent's, and any others asked for.
+    pub fn feature_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .project_info()
+            .map_or(&[][..], |p| p.features)
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        if !self.no_default_features {
+            names.extend(feature::DEFAULT_FEATURES.iter().map(|f| f.to_string()));
+        }
+        match self.client {
+            Some(Client::Claude) => names.push("agent:claude".into()),
+            Some(Client::Codex) => names.push("agent:codex".into()),
+            Some(Client::Bare) | None => {}
+        }
+        names.extend(self.features.iter().cloned());
+        names
+    }
+
+    /// The sandbox's features, in the order they're applied.
+    pub fn features(&self) -> anyhow::Result<Vec<&'static feature::Feature>> {
+        feature::resolve(&self.feature_names())
+    }
+
+    /// The name of the sandbox's image: `mbox-<project>-<client>`.
+    pub fn image_name(&self) -> String {
+        let client = self.client.map_or("bare", Client::as_str);
+        format!("mbox-{}-{client}", self.project)
     }
 
     /// `<project>/<task>` as accepted on the command line.
@@ -152,6 +196,7 @@ mod tests {
             project: "linux-mcp-server".into(),
             slug: slug.into(),
             client: Some(Client::Claude),
+            ..Spec::default()
         }
     }
 
@@ -193,6 +238,40 @@ mod tests {
 
         let existing: HashSet<String> = ["mcp-x".to_string()].into();
         assert!(spec("x").problem(&existing).unwrap().contains("exists"));
+    }
+
+    #[test]
+    fn features() {
+        let mut s = spec("x");
+        let names =
+            |s: &Spec| -> Vec<&str> { s.features().unwrap().iter().map(|f| f.name).collect() };
+        assert_eq!(
+            names(&s),
+            [
+                "tool:less",
+                "tool:make",
+                "tool:node",
+                "tool:uv",
+                "tool:tuicr",
+                "agent:claude",
+                "vm-egress:rhel"
+            ]
+        );
+        assert_eq!(s.image_name(), "mbox-linux-mcp-server-claude");
+        s.client = Some(Client::Bare);
+        s.no_default_features = true;
+        s.features = vec!["tool:rust".into()];
+        assert_eq!(
+            names(&s),
+            ["tool:make", "tool:node", "tool:uv", "tool:rust"]
+        );
+        assert_eq!(s.image_name(), "mbox-linux-mcp-server-bare");
+        s.features = vec!["tool:nope".into()];
+        assert!(
+            s.problem(&HashSet::new())
+                .unwrap()
+                .contains("Unknown feature")
+        );
     }
 
     #[test]

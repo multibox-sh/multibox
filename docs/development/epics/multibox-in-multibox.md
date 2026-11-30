@@ -402,12 +402,14 @@ fail in the sandbox for a few weeks.
    a Fedora 45 dev VM. `dev/vm-setup.sh` sets up the dev VM; OpenShell and
    an L2 qemu-kvm guest run there (R1, R4), and the egress list above is
    what a host-level dev VM used.
-5. **Features**, with linux-mcp-server still hardcoded: generate today's
-   Containerfile and policy from features, policy passed at create time, and
-   check that the image and policy match what we have now. That's a good
-   regression check before anything new depends on them. Then add the
-   multibox features (Rust, VM egress), mirrors in container builds,
-   `--no-default-features` and `--no-repo`.
+5. ~~**Features**~~ Done: `src/feature.rs` has the catalog, and generates
+   the Containerfile and the policy (passed with `--policy`); images are
+   `mbox-<project>-<agent>`; `--feature`, `--no-default-features`, `mbox
+   feature list`; the Fedora mirror is used in image builds and is VM
+   egress. linux-mcp-server's image matches what we had (less codex, now
+   that images are per agent); the unused `opencode` policy entry was
+   dropped. A sandbox's Fedora VM installs packages through the mirror.
+   `--no-repo` comes with repositories.
 6. **Repositories**: configuration, `mbox repo add`, credentials/provider,
    quota overrides, image naming, `origin/HEAD`; then configure
    linux-mcp-server and multibox by hand.

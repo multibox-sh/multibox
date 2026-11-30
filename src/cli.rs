@@ -35,6 +35,9 @@ pub enum Command {
     /// Get and set values in ~/.config/multibox/multibox.toml
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Features for sandbox images and policy
+    #[command(subcommand)]
+    Feature(FeatureCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -207,6 +210,10 @@ pub enum SandboxCommand {
     /// Build a project's sandbox image if it's out of date ('create' does
     /// this too)
     BuildImage {
+        #[command(flatten)]
+        client: ClientArgs,
+        #[command(flatten)]
+        features: FeatureArgs,
         /// The project, e.g. linux-mcp-server
         project: String,
     },
@@ -221,6 +228,9 @@ pub struct CreateArgs {
     #[command(flatten)]
     pub client: ClientArgs,
 
+    #[command(flatten)]
+    pub features: FeatureArgs,
+
     /// Project and task/branch name
     #[arg(value_name = "PROJECT/TASK")]
     pub target: Option<String>,
@@ -228,6 +238,23 @@ pub struct CreateArgs {
     /// Internal: add a shell window to the current kitty tab once ready
     #[arg(long, hide = true)]
     pub kitty_shell_window: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct FeatureArgs {
+    /// Add a feature to the sandbox's image and policy (see 'mbox feature
+    /// list'; repeatable)
+    #[arg(long = "feature", value_name = "FEATURE")]
+    pub features: Vec<String>,
+    /// Leave out the default features
+    #[arg(long)]
+    pub no_default_features: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FeatureCommand {
+    /// List the available features
+    List,
 }
 
 #[derive(Debug, Args)]

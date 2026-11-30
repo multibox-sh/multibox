@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod daemon;
 pub mod exec;
+pub mod feature;
 pub mod image;
 pub mod kitty;
 pub mod list;
@@ -30,13 +31,15 @@ pub fn main() -> i32 {
         Command::Daemon(cmd) => (commands::daemon(cmd), false),
         Command::Config(cmd) => (commands::config(cmd), false),
         Command::Select(args) => (commands::select(args), true),
-        Command::Sandbox(SandboxCommand::BuildImage { project }) => (
-            image::ensure_image(project).map(|image| {
-                println!("{image}");
-                0
-            }),
-            false,
-        ),
+        Command::Feature(cli::FeatureCommand::List) => {
+            feature::list();
+            (Ok(0), false)
+        }
+        Command::Sandbox(SandboxCommand::BuildImage {
+            client,
+            features,
+            project,
+        }) => (commands::build_image(project, client, features), false),
         Command::Sandbox(SandboxCommand::Create(args)) => {
             (commands::sandbox_create(args), args.kitty_shell_window)
         }

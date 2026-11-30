@@ -52,8 +52,8 @@ pub const HEARTBEAT: [u8; 4] = [0; 4];
 /// headers).
 pub const MAX_FRAME: usize = 1 << 20;
 
-/// The daemon's TCP port. (It's also in the sandbox's network policy,
-/// `containers/sandbox/policy.yaml`.)
+/// The daemon's TCP port. (It's also in the sandbox's network policy; see
+/// `crate::feature`.)
 pub const DAEMON_PORT: u16 = 29348;
 
 #[derive(Debug, Serialize, Deserialize)]

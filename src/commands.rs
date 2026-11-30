@@ -6,16 +6,21 @@ use std::io::IsTerminal;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::argv;
-use crate::cli::{ConfigCommand, CreateArgs, DaemonCommand, SelectArgs, VmCommand, VmimageCommand};
+use crate::cli::{
+    ClientArgs, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs, SelectArgs, VmCommand,
+    VmimageCommand,
+};
 use crate::config::Config;
 use crate::daemon::{self, client, protocol};
 use crate::exec::find_exe;
+use crate::image::ensure_image;
 use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
 use crate::openshell::{self, list_sandboxes};
 use crate::paths::Dirs;
-use crate::project::{Spec, parse_target};
+use crate::project::{Client, Spec, parse_target};
 use crate::sandbox::{create_sandbox, existing_names};
 use crate::tui::{self, select::MenuAction};
+use crate::vm::cloudinit::fedora_mirror;
 use crate::{vm, vmimage};
 
 pub fn select(_args: &SelectArgs) -> Result<i32> {
@@ -71,21 +76,49 @@ fn open_sandbox(kitty: &Kitty, openshell: &std::path::Path, name: &str) -> Resul
 fn launch_create_window(kitty: &Kitty, spec: &Spec) -> Result<()> {
     let exe = std::env::current_exe().context("Can't find the mbox executable")?;
     let client = spec.client.ok_or_else(|| anyhow!("No client chosen"))?;
-    let cmd = argv![
+    let mut cmd = argv![
         exe,
         "sandbox",
         "create",
         "--kitty-shell-window",
         format!("--{client}"),
-        spec.target()
     ];
+    for f in &spec.features {
+        cmd.extend(argv!["--feature", f]);
+    }
+    if spec.no_default_features {
+        cmd.push("--no-default-features".into());
+    }
+    cmd.push(spec.target().into());
     let window_id = kitty.launch_os_window(CONNECT_VAR, &spec.name(), &cmd)?;
     kitty.set_layouts(&format!("window_id:{window_id}"))
+}
+
+/// `mbox sandbox build-image`
+pub fn build_image(project: &str, client: &ClientArgs, features: &FeatureArgs) -> Result<i32> {
+    let spec = Spec {
+        project: project.into(),
+        client: Some(client.client().unwrap_or(Client::Bare)),
+        features: features.features.clone(),
+        no_default_features: features.no_default_features,
+        ..Spec::default()
+    };
+    if spec.project_info().is_none() {
+        bail!("Unknown project '{project}'");
+    }
+    let dirs = Dirs::from_env()?;
+    let mirror = fedora_mirror(&Config::load(&dirs)?)?;
+    let image = spec.image_name();
+    ensure_image(&dirs, &image, &spec.features()?, mirror.as_deref())?;
+    println!("{image}");
+    Ok(0)
 }
 
 pub fn sandbox_create(args: &CreateArgs) -> Result<i32> {
     let mut spec = Spec {
         client: args.client.client(),
+        features: args.features.features.clone(),
+        no_default_features: args.features.no_default_features,
         ..Spec::default()
     };
     if let Some(target) = &args.target {

@@ -8,14 +8,17 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::argv;
+use crate::config::Config;
 use crate::daemon::protocol::DAEMON_PORT;
 use crate::daemon::registry;
 use crate::exec::{Argv, command, echo, find_exe, hold, run};
+use crate::feature::{self, Feature};
 use crate::image::{ENTRYPOINT, ensure_image};
 use crate::kitty::{Kitty, SHELL_VAR};
 use crate::openshell::{self, list_sandboxes};
 use crate::paths::Dirs;
 use crate::project::Spec;
+use crate::vm::cloudinit::fedora_mirror;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const READY_POLL: Duration = Duration::from_secs(2);
@@ -60,6 +63,7 @@ pub fn create_argv(
     openshell: &Path,
     spec: &Spec,
     image: &str,
+    policy: &Path,
     id: &Identity,
     daemon: &DaemonAccess,
 ) -> Result<Argv> {
@@ -87,6 +91,8 @@ pub fn create_argv(
         "create",
         "--from",
         format!("localhost/{image}"),
+        "--policy",
+        policy,
         "--provider",
         format!("github-{}", spec.project),
         "--provider",
@@ -105,6 +111,22 @@ pub fn create_argv(
         ENTRYPOINT
     ]);
     Ok(args)
+}
+
+/// Write the policy for sandbox `name` (kept in `policies/<name>.yaml` in
+/// the data directory, to look at) and return its path.
+fn write_policy(
+    dirs: &Dirs,
+    name: &str,
+    features: &[&Feature],
+    mirror: Option<&str>,
+) -> Result<PathBuf> {
+    let dir = dirs.data.join("policies");
+    std::fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
+    let path = dir.join(format!("{name}.yaml"));
+    let text = feature::policy(features, mirror.and_then(feature::url_host));
+    std::fs::write(&path, text).with_context(|| format!("Can't write {}", path.display()))?;
+    Ok(path)
 }
 
 /// `args` with `secret` hidden, for showing.
@@ -165,15 +187,20 @@ pub fn create_sandbox(spec: &Spec, kitty_shell_window: bool) -> Result<i32> {
         None
     };
 
-    let image = ensure_image(&spec.project)?;
-    let identity = git_identity()?;
     let dirs = Dirs::from_env()?;
+    let config = Config::load(&dirs)?;
+    let mirror = fedora_mirror(&config)?;
+    let features = spec.features()?;
+    let image = spec.image_name();
+    ensure_image(&dirs, &image, &features, mirror.as_deref())?;
+    let policy = write_policy(&dirs, &spec.name(), &features, mirror.as_deref())?;
+    let identity = git_identity()?;
     // The registry is on disk, so the daemon needn't be running for this.
     let daemon = DaemonAccess {
         port: DAEMON_PORT,
         token: registry::register(&dirs, &spec.name())?,
     };
-    let args = create_argv(&openshell, spec, &image, &identity, &daemon)?;
+    let args = create_argv(&openshell, spec, &image, &policy, &identity, &daemon)?;
     echo(&redact(&args, &daemon.token));
 
     let Some((kitten, window_id)) = kitty else {
@@ -205,6 +232,7 @@ mod tests {
             project: "linux-mcp-server".into(),
             slug: "fix".into(),
             client: Some(Client::Codex),
+            ..Spec::default()
         };
         let id = Identity {
             name: "A B".into(),
@@ -217,15 +245,16 @@ mod tests {
         let args = create_argv(
             Path::new("openshell"),
             &spec,
-            "linux-mcp-server-openshell",
+            "mbox-linux-mcp-server-codex",
+            Path::new("/p/mcp-fix.yaml"),
             &id,
             &daemon,
         )
         .unwrap();
         assert_eq!(
             display(&args),
-            "openshell sandbox create --from localhost/linux-mcp-server-openshell \
-             --provider github-linux-mcp-server --provider enmaas \
+            "openshell sandbox create --from localhost/mbox-linux-mcp-server-codex \
+             --policy /p/mcp-fix.yaml --provider github-linux-mcp-server --provider enmaas \
              --env 'GIT_AUTHOR_NAME=A B' --env GIT_AUTHOR_EMAIL=a@example.com \
              --env 'GIT_COMMITTER_NAME=A B' --env GIT_COMMITTER_EMAIL=a@example.com \
              --env SBOX_CLIENT=codex \

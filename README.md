@@ -56,8 +56,8 @@ MultiBox is written in Rust. With a [Rust toolchain](https://rustup.rs/) install
 cargo install --path .
 ```
 
-This installs `mbox` into `~/.cargo/bin`. The sandbox container image files
-(`containers/sandbox/`) are embedded in the binary; the image is rebuilt
+This installs `mbox` into `~/.cargo/bin`. The files for sandbox images
+(`containers/sandbox/`) are embedded in the binary; images are rebuilt
 automatically when they change.
 
 ## Usage
@@ -77,6 +77,20 @@ mbox vm create -i rhel-10.2 my-test
 # List sandboxes and VMs
 mbox list
 ```
+
+## Sandbox images and policy
+
+A sandbox's container image and its OpenShell network policy are generated
+from a set of *features* (`mbox feature list`): tools like `tool:uv` or
+`tool:rust` (packages, plus network access for their package registries),
+the agent (`agent:claude`, `agent:codex`), and what the sandbox's VMs may
+reach (`vm-egress:rhel`, ...). A sandbox gets its project's features, the
+defaults (`tool:less`, `tool:tuicr`, `vm-egress:rhel`; leave them out with
+`--no-default-features`), its agent's, and any added with `--feature`.
+Images are named `mbox-<project>-<agent>`; the generated build context is
+kept in `~/.local/share/multibox/build/<image>/`, and each sandbox's policy
+in `~/.local/share/multibox/policies/<sandbox>.yaml`. When `fedora.mirror`
+is set, image builds use the mirror, and VMs may reach it.
 
 ## Workflow
 
@@ -197,9 +211,9 @@ reaches the daemon on TCP port 29348. A sandbox's VMs appear on the host as
 `<vm>.<sandbox>` in `mbox list`, and can be stopped or deleted from the
 host, but only connected to from inside the sandbox. Their network goes
 through a gvproxy inside the sandbox, so they can only reach what the
-sandbox's policy allows gvproxy (the `vm_rhel` entry in
-`containers/sandbox/policy.yaml`: Red Hat registration and the RHEL CDN),
-and not the host, the LAN or other VMs. While the daemon runs, it checks
+sandbox's policy allows gvproxy (the `vm_egress` entry, from the `vm-egress:*`
+features: by default, Red Hat registration and the RHEL CDN; plus the
+Fedora mirror, if set), and not the host, the LAN or other VMs. While the daemon runs, it checks
 every 30 seconds: a sandbox's VMs are stopped when the sandbox isn't
 Ready, and deleted when the sandbox is deleted. Each sandbox is limited to 3 VMs, 8 GiB of memory across its
 running VMs and 60 GiB of disk (allocated, so a large sparse disk only counts
