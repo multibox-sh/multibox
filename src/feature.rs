@@ -189,7 +189,11 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         name: "vm-egress:fedora-registry",
         description: "VMs: Fedora container images",
-        vm_egress: &["registry.fedoraproject.org"],
+        // The registry redirects blob downloads to its CDN host.
+        vm_egress: &[
+            "registry.fedoraproject.org",
+            "cdn.registry.fedoraproject.org",
+        ],
         ..NONE
     },
     // Not github.com, for OpenShell's release RPMs: the sandbox's own rules
