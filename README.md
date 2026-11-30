@@ -45,8 +45,10 @@ MultiBox is opinionated
    [gvproxy](https://github.com/containers/gvisor-tap-vsock) on MacOS, as installed with podman by the
    [podman installer](https://podman.io/) in `/opt/podman/bin` (Apple silicon, macOS 14 or newer;
    also `brew install qemu` for `qemu-img`). VMs can use qemu instead, experimentally
-   (`mbox config set vm.backend qemu`; `brew install qemu`). VMs aren't supported on Linux at the moment
-   (libvirt support was removed; qemu-kvm support is planned).
+   (`mbox config set vm.backend qemu`; `brew install qemu`). On Linux, VMs use qemu with KVM and
+   gvproxy (on Fedora: `dnf install qemu-system-aarch64-core edk2-aarch64 qemu-img gvisor-tap-vsock
+   xorriso`, or `qemu-system-x86-core edk2-ovmf` on x86_64, which is untested). The mbox daemon has
+   no systemd unit yet; it starts when needed.
 
 ## Installation
 

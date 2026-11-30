@@ -111,8 +111,8 @@ ssh dev.mbox.test 'openshell sandbox exec t1 -- bash -lc "mbox vm list"'
 From inside it, `mbox vm create -i <image> --memory 2G v1` makes an inner VM
 (with the qemu backend, from the attached image). multibox leaves its host
 4G, so in an 8G dev VM an inner VM can have at most about 3.7G, and the
-4G default is refused. Inner VMs are nested a level deeper, so they're
-slower to boot than the dev VM.
+4G default is refused. Inner VMs are nested a level deeper, but with KVM
+they still boot in about 15 s.
 
 The bare image is minimal (no `pkill`, for one). `openshell sandbox
 delete t1` deletes the sandbox, and its VMs within a minute.

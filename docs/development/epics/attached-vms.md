@@ -458,6 +458,45 @@ known so far, from the research for that (R1 in multibox-in-multibox.md):
 - The daemon on Linux has no service manager integration yet; in the dev VM
   it's started by hand (`mbox daemon run`).
 
+**Done (2026-11-30)** for aarch64, tested in a Fedora 45 dev VM nested on
+Apple silicon (the first work done from a multibox sandbox), with
+OpenShell 0.1.10. Host VMs in the dev VM: create, ssh, restart, stop, start
+by ssh, reboot inside the guest, `daemon stop`, and orphan cleanup after a
+daemon SIGKILL. Attached VMs, from an inner bare sandbox: create, ssh
+(29 s from create), `dnf install` through the mirror, `www.example.com`
+refused, restart, stop and start by ssh, the network back within seconds
+of killing the sandbox's gvproxy, and the VM deleted 35 s after the
+sandbox was. An inner VM's `192.168.200.2` doesn't clash with the dev VM's
+own (R6 in multibox-in-multibox.md).
+- `qemu.rs`: the macOS-only check is gone, and `/dev/kvm` is checked
+  instead. On aarch64 Linux the machine is `virt,gic-version=max,its=off`
+  (`max` rather than `3`, so a GICv2-only host still works). Fedora's
+  `QEMU_EFI.silent.fd` is preferred: the L2 guest reaches multi-user in
+  13 s of guest time, and ssh works about 15 s after the start.
+- **Orphaned qemu processes weren't recognized on Linux**: `process::check`
+  compared `ps -o comm=` with the program name, and Linux truncates comm to
+  15 bytes (`qemu-system-aar`). It now reads `/proc/<pid>/exe` there. Also,
+  a start overwrote an orphan's `running.json` and then removed it when it
+  failed (the orphan held the disk's lock), losing track of the orphan; a
+  start now stops any orphan first.
+- `registry.fedoraproject.org` redirects blobs to
+  `cdn.registry.fedoraproject.org`, which `vm-egress:fedora-registry` now
+  includes. The earlier research used a host-level dev VM, so it hadn't
+  come up.
+
+Still open:
+- Whether `its=off` is needed on a Linux host that isn't nested: no such
+  host here. It costs little (INTx instead of MSIs for virtio).
+- x86_64 is untested. `-bios OVMF_CODE.fd` probably doesn't boot on
+  Fedora (the split OVMF build wants pflash); it may need
+  `-drive if=pflash` with a copy of `OVMF_VARS.fd`.
+- `--nested` is still krunkit-only ("Nested VMs need the krunkit backend").
+  On Linux it would be KVM's nesting (`-M virt,virtualization=on` on
+  aarch64, given a host with `kvm-arm.mode=nested`; on x86 just `-cpu
+  host`).
+- multibox leaves the host 4G, so an 8G Linux host (or dev VM) can't run a
+  VM with the default 4G.
+
 ## Open questions
 
 ### Q1 - does `mbox vm` always use the daemon?
