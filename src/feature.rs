@@ -188,7 +188,7 @@ pub const FEATURES: &[Feature] = &[
     },
     Feature {
         name: "vm-egress:fedora-registry",
-        description: "VMs: registry.fedoraproject.org (Fedora container images)",
+        description: "VMs: Fedora container images",
         vm_egress: &["registry.fedoraproject.org"],
         ..NONE
     },
@@ -198,7 +198,7 @@ pub const FEATURES: &[Feature] = &[
     // instead (see dev/vm-setup.sh).
     Feature {
         name: "vm-egress:openshell",
-        description: "VMs: OpenShell's images (ghcr.io)",
+        description: "VMs: OpenShell's container images",
         vm_egress: &["ghcr.io", "pkg-containers.githubusercontent.com"],
         ..NONE
     },
@@ -306,14 +306,46 @@ pub fn containerfile(features: &[&Feature], mirror: bool) -> String {
     out.push_str(
         "# Last, so that changing them doesn't redo the installs above.\n\
          COPY --from=client /build/client/target/release/mbox /usr/local/bin/mbox\n\
-         COPY ssh_config /etc/ssh/ssh_config.d/50-mbox.conf\n\
-         COPY vms.md /etc/mbox/vms.md\n\
-         # Point the agents at the VM docs\n\
-         RUN mkdir -p /sandbox/.claude /sandbox/.codex && \\\n    \
-         echo \"This sandbox can create and manage VMs; see /etc/mbox/vms.md.\" | \\\n        \
-         tee /sandbox/.claude/CLAUDE.md > /sandbox/.codex/AGENTS.md\n",
+         COPY ssh_config /etc/ssh/ssh_config.d/50-mbox.conf\n",
     );
+    if features.iter().any(|f| f.name.starts_with("agent:")) {
+        out.push_str(
+            "# The agents' instructions\n\
+             COPY --chown=sandbox:sandbox instructions.md /sandbox/.claude/CLAUDE.md\n\
+             COPY --chown=sandbox:sandbox instructions.md /sandbox/.codex/AGENTS.md\n",
+        );
+    }
     out
+}
+
+const INSTRUCTIONS: &str = include_str!("../containers/sandbox/instructions.md");
+
+/// The agents' instructions, with what the sandbox's VMs may reach.
+pub fn instructions(features: &[&Feature], mirror_host: Option<&str>) -> String {
+    let mut egress: Vec<String> = features
+        .iter()
+        .filter(|f| !f.vm_egress.is_empty())
+        .map(|f| {
+            let what = f.description.strip_prefix("VMs: ").unwrap_or(f.description);
+            format!("  - {what} ({})", f.vm_egress.join(", "))
+        })
+        .collect();
+    if let Some(host) = mirror_host {
+        egress.push(format!(
+            "  - the Fedora mirror ({host}), so `dnf install` works in Fedora VMs"
+        ));
+    }
+    if egress.is_empty() {
+        egress.push("  - nothing: this sandbox's VMs have no network access".into());
+    }
+    let fedora = if mirror_host.is_some() {
+        ", and Fedora images (e.g. `fedora-45`) use the Fedora mirror"
+    } else {
+        ""
+    };
+    INSTRUCTIONS
+        .replace("{{VM_EGRESS}}", &egress.join("\n"))
+        .replace("{{FEDORA_IMAGES}}", fedora)
 }
 
 /// The policy's fixed part: filesystem and process settings, and the
@@ -536,6 +568,23 @@ mod tests {
         assert_eq!(mirrored.matches("COPY repos/ /etc/yum.repos.d/").count(), 2);
         assert!(mirrored.contains("openh264.enabled=0"));
         assert!(mirrored.contains("Features: (none)"));
+    }
+
+    #[test]
+    fn instructions_contents() {
+        let fs = resolve(&["vm-egress:rhel", "agent:claude"]).unwrap();
+        let text = instructions(&fs, Some("mirror.example"));
+        assert!(!text.contains("{{"), "{text}");
+        assert!(text.contains(
+            "  - Red Hat registration and the RHEL CDN (subscription.rhsm.redhat.com, cdn.redhat.com)"
+        ));
+        assert!(text.contains("the Fedora mirror (mirror.example)"));
+        assert!(text.contains("use the Fedora mirror"));
+        let none = instructions(&[], None);
+        assert!(none.contains("have no network access"));
+        assert!(!none.contains("{{"));
+        assert!(containerfile(&fs, false).contains("/sandbox/.claude/CLAUDE.md"));
+        assert!(!containerfile(&[], false).contains("instructions.md"));
     }
 
     #[test]

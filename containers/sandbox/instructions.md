@@ -1,7 +1,28 @@
+# Working in this sandbox
+
+You are running in an OpenShell sandbox created by multibox for one task.
+
+- If the sandbox is for a repository, it's cloned in the working directory
+  you started in, on a branch named after the task, made from the
+  repository's default branch.
+- **Commit your work** on the task branch, in reviewable commits with clear
+  messages. The user reviews what you've committed (often with `tuicr`, here
+  in the sandbox) before anything leaves it. Don't push or open pull
+  requests unless the user asks you to. `gh` has a GitHub token that only
+  works for this repository.
+- **The network is restricted** by the sandbox's policy: only some hosts
+  are reachable, some only by particular programs (e.g. PyPI only for `uv`
+  and Python), and a refused connection or a 403 from the proxy means the
+  policy doesn't allow it. Don't try to work around it; tell the user what
+  you needed, and they can change the sandbox's configuration.
+- Files outside the working directory, `/tmp` and your home directory are
+  read-only.
+
 # Virtual machines
 
 This sandbox can create its own VMs, e.g. as test fixtures for software
-that manages machines over ssh. Manage them with `mbox vm`:
+that manages machines over ssh. Manage them with `mbox vm` (that's the
+sandbox's VM client, `/usr/local/bin/mbox`):
 
 ```sh
 mbox vm list                         # this sandbox's VMs
@@ -20,10 +41,11 @@ mbox vm delete test1
   and can run VMs of its own, if the host supports it). Only memory and
   CPUs can be changed later, with `mbox vm set`.
 - Images are set up by the user on the host; `rhel-10.2` is the usual
-  one. Ask the user if you need another.
+  one{{FEDORA_IMAGES}}. If `mbox vm create` says there's no such image, ask
+  the user to import it.
 - A new VM takes a minute or two to boot and run cloud-init (which also
-  registers it with Red Hat, so `dnf install` works). `ssh` waits for the
-  VM to accept connections, starting it first if it is stopped.
+  registers a RHEL VM with Red Hat, so `dnf install` works). `ssh` waits
+  for the VM to accept connections, starting it first if it is stopped.
 - The VM gets a fresh ssh host key each time it's created; host key
   checking is off for `*.mbox.test`.
 - **Don't reboot from inside the VM**: the VM may just stop. Use
@@ -32,13 +54,14 @@ mbox vm delete test1
   VM service). If `ssh` or a command fails because a VM is stopped, start
   it again with `mbox vm start <name>` (or just `ssh`, which starts it).
   Disks are kept, so what you installed is still there.
-- **Network:** a VM can only reach what this sandbox's network policy
-  allows for VMs: Red Hat registration and the RHEL CDN (so `dnf install`
-  from RHEL repositories works). Other destinations, including PyPI,
-  GitHub and the internet in general, are refused; ask the user if you
-  need more. Inside the VM, `192.168.200.254` is this sandbox's loopback,
-  so a server listening on localhost here is reachable from the VM.
-  Ping, NTP and DNS servers other than the VM's default don't work.
+- **Network:** a VM can only reach what this sandbox's policy allows for
+  VMs:
+{{VM_EGRESS}}
+  Other destinations, including PyPI, GitHub and the internet in general,
+  are refused; ask the user if you need more. Inside the VM,
+  `192.168.200.254` is this sandbox's loopback, so a server listening on
+  localhost here is reachable from the VM. Ping, NTP and DNS servers other
+  than the VM's default don't work.
 - VMs get their network from a background process here (`mbox vm
   net-agent`, started by `mbox vm` commands; log in
   `/tmp/mbox-net/agent.log`). If a VM seems to have lost its network,

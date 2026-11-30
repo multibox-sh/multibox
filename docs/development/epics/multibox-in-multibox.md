@@ -420,8 +420,14 @@ fail in the sandbox for a few weeks.
    through the sandbox's registration); branches from `origin/HEAD`;
    `--no-repo` (the defaults plus `--feature`, which settles the open
    question below). linux-mcp-server and multibox are configured by hand.
-7. **Agent instructions**: the generated AGENTS.md/CLAUDE.md, the updated VM
-   docs, multibox's own in-repo document.
+7. ~~**Agent instructions**~~ Done: sandboxes with an agent get
+   `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, generated from
+   `containers/sandbox/instructions.md` (which replaces `vms.md`) with the
+   sandbox's VM egress filled in; multibox has a root `AGENTS.md` (and a
+   `CLAUDE.md` importing it) pointing at
+   `docs/development/developing-in-a-sandbox.md`. Bare sandboxes no longer
+   get the inference provider, and `--no-repo` ones don't need a git
+   identity, so the inner sandbox works in the dev VM.
 8. **Dogfood**: create a multibox sandbox, have its agent create the dev VM and
    run the setup script, then start on Linux support (attached-vms.md step 5)
    from there.

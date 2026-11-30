@@ -231,8 +231,8 @@ from a different build.
 
 Sandboxes can create and manage their own VMs. Inside the sandbox,
 `mbox vm create -i rhel-10.2 test1` and then `ssh test1.mbox.test` work as
-on the host (see `containers/sandbox/vms.md`, which the agent is pointed
-at). `mbox sandbox create` gives each sandbox a token, and the sandbox
+on the host (see `containers/sandbox/instructions.md`, the template for the
+agent's instructions). `mbox sandbox create` gives each sandbox a token, and the sandbox
 reaches the daemon on TCP port 29348. A sandbox's VMs appear on the host as
 `<vm>.<sandbox>` in `mbox list`, and can be stopped or deleted from the
 host, but only connected to from inside the sandbox. Their network goes

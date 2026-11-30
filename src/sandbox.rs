@@ -17,7 +17,7 @@ use crate::image::{ENTRYPOINT, ensure_image};
 use crate::kitty::{Kitty, SHELL_VAR};
 use crate::openshell::{self, list_sandboxes};
 use crate::paths::Dirs;
-use crate::project::Spec;
+use crate::project::{Client, Spec};
 use crate::repo;
 use crate::vm::cloudinit::fedora_mirror;
 
@@ -65,25 +65,28 @@ pub fn create_argv(
     spec: &Spec,
     image: &str,
     policy: &Path,
-    id: &Identity,
+    id: Option<&Identity>,
     daemon: &DaemonAccess,
 ) -> Result<Argv> {
     let client = spec.client.ok_or_else(|| anyhow!("No client chosen"))?;
     let repo_url = spec.repo.as_ref().map_or("", |r| r.url.as_str());
-    let env = [
-        ("GIT_AUTHOR_NAME", id.name.as_str()),
-        ("GIT_AUTHOR_EMAIL", id.email.as_str()),
-        ("GIT_COMMITTER_NAME", id.name.as_str()),
-        ("GIT_COMMITTER_EMAIL", id.email.as_str()),
+    let mut env: Vec<(&str, &str)> = vec![];
+    if let Some(id) = id {
+        env.extend([
+            ("GIT_AUTHOR_NAME", id.name.as_str()),
+            ("GIT_AUTHOR_EMAIL", id.email.as_str()),
+            ("GIT_COMMITTER_NAME", id.name.as_str()),
+            ("GIT_COMMITTER_EMAIL", id.email.as_str()),
+        ]);
+    }
+    let daemon_addr = format!("{}:{}", registry::SANDBOX_HOST, daemon.port);
+    env.extend([
         ("SBOX_CLIENT", client.as_str()),
         ("SBOX_REPO", repo_url),
         ("SBOX_TASK", spec.slug.as_str()),
-        (
-            registry::ADDR_ENV,
-            &format!("{}:{}", registry::SANDBOX_HOST, daemon.port),
-        ),
+        (registry::ADDR_ENV, daemon_addr.as_str()),
         (registry::TOKEN_ENV, daemon.token.as_str()),
-    ];
+    ]);
     let mut args = argv![
         openshell,
         "sandbox",
@@ -96,7 +99,10 @@ pub fn create_argv(
     if let Some(repo) = &spec.repo {
         args.extend(argv!["--provider", repo::provider_name(&repo.name)]);
     }
-    args.extend(argv!["--provider", "enmaas"]);
+    // Inference, for the agent.
+    if client != Client::Bare {
+        args.extend(argv!["--provider", "enmaas"]);
+    }
     for (k, v) in env {
         args.extend(argv!["--env", format!("{k}={v}")]);
     }
@@ -193,7 +199,13 @@ pub fn create_sandbox(spec: &Spec, kitty_shell_window: bool) -> Result<i32> {
     let image = spec.image_name();
     ensure_image(&dirs, &image, &features, mirror.as_deref())?;
     let policy = write_policy(&dirs, &spec.name(), &features, mirror.as_deref())?;
-    let identity = git_identity()?;
+    // Commits need an identity; without a repository, use it if there is
+    // one (e.g. not in a test VM).
+    let identity = if spec.no_repo {
+        git_identity().ok()
+    } else {
+        Some(git_identity()?)
+    };
     // The registry is on disk, so the daemon needn't be running for this.
     let daemon = DaemonAccess {
         port: DAEMON_PORT,
@@ -203,7 +215,14 @@ pub fn create_sandbox(spec: &Spec, kitty_shell_window: bool) -> Result<i32> {
             spec.repo.as_ref().map(|r| r.name.as_str()),
         )?,
     };
-    let args = create_argv(&openshell, spec, &image, &policy, &identity, &daemon)?;
+    let args = create_argv(
+        &openshell,
+        spec,
+        &image,
+        &policy,
+        identity.as_ref(),
+        &daemon,
+    )?;
     echo(&redact(&args, &daemon.token));
 
     let Some((kitten, window_id)) = kitty else {
@@ -251,7 +270,7 @@ mod tests {
             &spec,
             "mbox-linux-mcp-server-codex",
             Path::new("/p/mcp-fix.yaml"),
-            &id,
+            Some(&id),
             &daemon,
         )
         .unwrap();
@@ -281,12 +300,15 @@ mod tests {
                 &bare,
                 "mbox-none-bare",
                 Path::new("/p/inner.yaml"),
-                &id,
+                None,
                 &daemon,
             )
             .unwrap(),
         );
         assert!(!text.contains("github-"), "{text}");
+        // No inference for a bare sandbox, and no identity given.
+        assert!(!text.contains("enmaas"), "{text}");
+        assert!(!text.contains("GIT_AUTHOR"), "{text}");
         assert!(text.contains("--env SBOX_REPO= "), "{text}");
         assert!(text.contains("--name inner "), "{text}");
         assert!(!display(&redact(&args, "secret")).contains("secret"));

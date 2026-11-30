@@ -47,7 +47,6 @@ const CONTEXT: &[ContextFile] = &[
     context_file!("bashrc", 0o644),
     context_file!("entrypoint.sh", 0o755),
     context_file!("ssh_config", 0o644),
-    context_file!("vms.md", 0o644),
     repo_file!("client/Cargo.toml"),
     repo_file!("client/Cargo.lock"),
     repo_file!("client/src/main.rs"),
@@ -92,6 +91,11 @@ fn context(features: &[&Feature], mirror: Option<&str>) -> Vec<ContextFile> {
     files.push(ContextFile {
         name: "Containerfile".into(),
         contents: feature::containerfile(features, mirror.is_some()).into(),
+        mode: 0o644,
+    });
+    files.push(ContextFile {
+        name: "instructions.md".into(),
+        contents: feature::instructions(features, mirror.and_then(feature::url_host)).into(),
         mode: 0o644,
     });
     if let Some(mirror) = mirror {
