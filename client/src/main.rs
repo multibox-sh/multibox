@@ -34,8 +34,8 @@ use clap::{Args, Parser, Subcommand};
 use serde::de::DeserializeOwned;
 
 use protocol::{
-    Created, Envelope, PROTOCOL_VERSION, REPLY_TIMEOUT, Reply, Request, VmInfo, VmOptions,
-    build_id, parse_size_mib, read_line, write_line, write_token,
+    Created, Envelope, ImageSummary, PROTOCOL_VERSION, REPLY_TIMEOUT, Reply, Request, VmInfo,
+    VmOptions, build_id, parse_size_mib, read_line, write_line, write_token,
 };
 
 const ADDR_ENV: &str = "MBOX_DAEMON_ADDR";
@@ -54,6 +54,15 @@ enum Top {
     /// Manage this sandbox's virtual machines
     #[command(subcommand)]
     Vm(VmCommand),
+    /// The images VMs can be created from (set up by the user on the host)
+    #[command(subcommand)]
+    Vmimage(VmimageCommand),
+}
+
+#[derive(Subcommand)]
+enum VmimageCommand {
+    /// List images
+    List,
 }
 
 #[derive(Subcommand)]
@@ -132,8 +141,11 @@ fn parse_disk_size(s: &str) -> Result<u64, String> {
 
 fn main() {
     let cli = Cli::parse();
-    let Top::Vm(cmd) = cli.command;
-    if let Err(e) = run(cmd) {
+    let result = match cli.command {
+        Top::Vm(cmd) => run(cmd),
+        Top::Vmimage(VmimageCommand::List) => list_images(),
+    };
+    if let Err(e) = result {
         eprintln!("mbox: {e:#}");
         std::process::exit(1);
     }
@@ -201,6 +213,44 @@ fn run(cmd: VmCommand) -> Result<()> {
         VmCommand::Restart { name } => request(Request::Restart { slug: name }),
         VmCommand::Delete { name } => request(Request::Delete { slug: name }),
         VmCommand::SshProxy { hostname, port } => ssh_proxy(&hostname, port),
+    }
+}
+
+fn list_images() -> Result<()> {
+    let images: Vec<ImageSummary> = request(Request::ListImages)?;
+    if images.is_empty() {
+        eprintln!("No VM images; ask the user to import one on the host");
+        return Ok(());
+    }
+    let rows: Vec<[String; 5]> = std::iter::once([
+        "NAME".into(),
+        "OS".into(),
+        "VERSION".into(),
+        "ARCH".into(),
+        "DESCRIPTION".into(),
+    ])
+    .chain(
+        images
+            .into_iter()
+            .map(|i| [i.name, i.os, i.version, i.arch, i.description]),
+    )
+    .collect();
+    print_rows(&rows);
+    Ok(())
+}
+
+/// Print rows as columns, the last one unpadded.
+fn print_rows<const N: usize>(rows: &[[String; N]]) {
+    let widths: Vec<usize> = (0..N)
+        .map(|i| rows.iter().map(|r| r[i].len()).max().unwrap_or(0))
+        .collect();
+    for row in rows {
+        let line: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .map(|(cell, w)| format!("{cell:<w$}"))
+            .collect();
+        println!("{}", line.join("  ").trim_end());
     }
 }
 

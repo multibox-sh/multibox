@@ -251,7 +251,12 @@ fn handle(
             });
         }
     };
-    if env.protocol != PROTOCOL_VERSION {
+    // Shutdown always works from the host, so that 'mbox daemon stop' from
+    // a newer mbox can stop an older daemon (which is what the error below
+    // tells the user to do).
+    let shutdown_from_host =
+        matches!(env.request, Request::Shutdown) && matches!(scope, Scope::Host);
+    if env.protocol != PROTOCOL_VERSION && !shutdown_from_host {
         let fix = match scope {
             // Its client is built into the sandbox's image.
             Scope::Sandbox(_) => "the sandbox needs to be recreated with the current mbox",
@@ -357,6 +362,7 @@ fn handle(
             })
         }
         Request::List => finish(mgr.list(scope).and_then(ok)),
+        Request::ListImages => finish(crate::vmimage::summaries(mgr.dirs()).and_then(ok)),
         Request::Status => finish(ok(Status {
             pid: std::process::id(),
             build: daemon_build().into(),

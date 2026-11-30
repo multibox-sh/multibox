@@ -204,7 +204,7 @@ Needed beyond that:
 I don't want to (at least yet) allow specifying arbitrary Containerfile or openshell policy content. Instead, when configuring an image, you would list a set of "features".
 
 - They might abstract features that bundle content to install in the Containerfile with policy rules (`tool:uv`)
-- They might only have one side or the other (`tool:make`, `vm-egress:ghcr.io`)
+- They might only have one side or the other (`tool:make`, `vm-egress:crates.io`)
 
 Initially implementation would be fixed in the rust code. Eventually, probably some way to specify custom features.
 
@@ -327,9 +327,9 @@ be run again, and only changes what isn't set up yet. It:
   is needed), and fails clearly if the VM wasn't created with `--nested`
 - installs qemu-kvm (`qemu-system-<arch>-core`, edk2), `qemu-img`,
   gvisor-tap-vsock, xorriso and rsync (podman is already in Fedora Cloud)
-- installs OpenShell from its release RPMs (`openshell` and
-  `openshell-gateway`, `OPENSHELL_VERSION`, default 0.1.4 to match the
-  Mac), runs `loginctl enable-linger mbox`, enables `podman.socket` and the
+- installs OpenShell from the latest release's RPMs (`openshell` and
+  `openshell-gateway`; from `OPENSHELL_RPMS`, downloaded in the sandbox,
+  or else from GitHub), runs `loginctl enable-linger mbox`, enables `podman.socket` and the
   `openshell-gateway` user unit, and registers the gateway with `openshell
   gateway add --local https://127.0.0.1:17670`. (`openshell status`
   succeeds with no gateway configured, so it checks for "Connected".)
@@ -369,11 +369,9 @@ features. Every VM in the sandbox gets that egress, which is fine here:
   rules for it are L7 and OpenShell refuses a host:port with different TLS
   handling in two rules. They're downloaded in the sandbox with `gh release
   download` and copied in; `OPENSHELL_RPMS` in `dev/vm-setup.sh`. See
-  "Inspected (L7) VM egress" in future-work.md.) 0.1.4 pulls
-  `ghcr.io/nvidia/openshell/supervisor:0.1.4` and
-  `ghcr.io/nvidia/openshell/sandbox:0.1.4` (`ghcr.io` and
-  `pkg-containers.githubusercontent.com`). 0.1.10 uses `quay.io/ai-openshell`
-  instead, so the list depends on the version (R4).
+  "Inspected (L7) VM egress" in future-work.md.) Since 0.1.10 the images
+  are `quay.io/ai-openshell/supervisor` and `sandbox` (`quay.io`, with
+  layers from `cdn01`–`cdn03.quay.io`); 0.1.4 used ghcr.io (R4).
 
 The inner multibox's VMs reach the network through the inner sandbox's
 gvproxy, then the inner OpenShell, then the dev VM's network and the outer
@@ -558,9 +556,10 @@ started by hand with a NoCloud ISO whose `runcmd` wrote results to `hvc0`.
   0.1.10. 0.1.4 on the Mac pulls `ghcr.io/nvidia/openshell/supervisor:0.1.4`.
   `image_pull_policy = "never"` with a pre-pulled image is the air-gapped
   option, should that egress be a problem.
-- Version: the Mac has 0.1.4; the latest release is 0.1.10. Either update the
-  Mac first or pin the dev VM to the same version, so the inner multibox is
-  tested against the same OpenShell as the outer one.
+- Version: the dev VM installs the latest release, and the host is kept
+  current (0.1.10 on the Mac now), so the inner multibox is tested against
+  the same OpenShell as the outer one. The project has moved to
+  `ai-openshell/openshell` on GitHub.
 - The fc44 RPMs (0.1.4) install and work on Fedora 45: `dev/vm-setup.sh`
   installs them, and a sandbox runs in the dev VM.
 

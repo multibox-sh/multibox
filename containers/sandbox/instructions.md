@@ -25,6 +25,7 @@ that manages machines over ssh. Manage them with `mbox vm` (that's the
 sandbox's VM client, `/usr/local/bin/mbox`):
 
 ```sh
+mbox vmimage list                    # the images VMs can be created from
 mbox vm list                         # this sandbox's VMs
 mbox vm create -i rhel-10.2 test1    # create and start a VM named test1
 ssh test1.mbox.test                  # user 'mbox', passwordless sudo
@@ -40,9 +41,9 @@ mbox vm delete test1
   filesystem is grown to fill it) and `--nested` (the VM gets `/dev/kvm`
   and can run VMs of its own, if the host supports it). Only memory and
   CPUs can be changed later, with `mbox vm set`.
-- Images are set up by the user on the host; `rhel-10.2` is the usual
-  one{{FEDORA_IMAGES}}. If `mbox vm create` says there's no such image, ask
-  the user to import it.
+- Images are set up by the user on the host; `mbox vmimage list` shows
+  them, with their OS and version{{FEDORA_IMAGES}}. If there isn't one you
+  need, ask the user to import it.
 - A new VM takes a minute or two to boot and run cloud-init (which also
   registers a RHEL VM with Red Hat, so `dnf install` works). `ssh` waits
   for the VM to accept connections, starting it first if it is stopped.

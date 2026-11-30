@@ -432,6 +432,32 @@ into the sandbox and relay its stream.
 
 qemu-kvm with `-netdev stream` to gvproxy, reusing the step 3 backend.
 
+This is being developed from a multibox sandbox, in a Fedora dev VM with
+nested virtualization (see [multibox-in-multibox.md](multibox-in-multibox.md)
+and [developing-in-a-sandbox.md](../developing-in-a-sandbox.md)). What's
+known so far, from the research for that (R1 in multibox-in-multibox.md):
+
+- The qemu backend refuses to run off macOS ("qemu VMs are only supported
+  on macOS for now", `qemu::check_prerequisites`); that check goes, and
+  `accel()` already picks `kvm` on Linux. The firmware lookup already
+  includes Fedora's paths.
+- On aarch64, KVM guests need `-M virt,gic-version=3,its=off`, at least
+  nested on Apple silicon: with qemu's default GICv2 the guest stalls
+  immediately (the host has no GICv2 emulation), and with the ITS (MSIs)
+  it hangs once it probes PCI devices. Check whether `its=off` is needed
+  on non-nested Linux hosts, or only nested.
+- Fedora's `/usr/share/edk2/aarch64/QEMU_EFI.fd` is a debug build that
+  floods the serial console and boots slowly; `QEMU_EFI.silent.fd` is next
+  to it, and is the better default where it exists.
+- In the dev VM, `mbox vmimage import-attached` imports the attached Fedora
+  image in place (`/dev/vdb`, holding the image's qcow2 file), and the qemu
+  backend's overlay uses it as a qcow2 backing file; that was tried by hand
+  with `qemu-img`.
+- A full L2 boot of Fedora 45 (cloud-init done) took about 16 s of guest
+  uptime, 70 s wall-clock with the debug firmware.
+- The daemon on Linux has no service manager integration yet; in the dev VM
+  it's started by hand (`mbox daemon run`).
+
 ## Open questions
 
 ### Q1 - does `mbox vm` always use the daemon?

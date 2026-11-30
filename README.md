@@ -40,7 +40,7 @@ MultiBox is opinionated
 ## Dependencies
 
 1. [podman](https://podman.io/) is used as for running Containers, both on Linux and on MacOS
-1. [OpenShell](https://github.com/NVIDIA/OpenShell) is used with the podman backend to run sandboxes.
+1. [OpenShell](https://github.com/ai-openshell/openshell) is used with the podman backend to run sandboxes.
 1. VMs use [krunkit](https://github.com/containers/krunkit) and
    [gvproxy](https://github.com/containers/gvisor-tap-vsock) on MacOS, as installed with podman by the
    [podman installer](https://podman.io/) in `/opt/podman/bin` (Apple silicon, macOS 14 or newer;
@@ -230,8 +230,8 @@ daemon stop`, then `mbox daemon run`); commands warn when the daemon is
 from a different build.
 
 Sandboxes can create and manage their own VMs. Inside the sandbox,
-`mbox vm create -i rhel-10.2 test1` and then `ssh test1.mbox.test` work as
-on the host (see `containers/sandbox/instructions.md`, the template for the
+`mbox vmimage list`, `mbox vm create -i rhel-10.2 test1` and then
+`ssh test1.mbox.test` work as on the host (see `containers/sandbox/instructions.md`, the template for the
 agent's instructions). `mbox sandbox create` gives each sandbox a token, and the sandbox
 reaches the daemon on TCP port 29348. A sandbox's VMs appear on the host as
 `<vm>.<sandbox>` in `mbox list`, and can be stopped or deleted from the

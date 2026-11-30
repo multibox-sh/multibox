@@ -8,25 +8,21 @@
 #   mbox vm create -i fedora-45 --nested --memory 8G --cpus 4 \
 #       --disk-size 40G --attach-image fedora-45 dev
 #
-# It can be run again; it only changes what isn't set up yet.
+# It can be run again; it only changes what isn't set up yet. (It doesn't
+# upgrade OpenShell; dnf can do that, given newer RPMs.)
 #
 #   MBOX              the mbox binary to configure (default: 'mbox' on PATH,
 #                     else ~/multibox/target/debug/mbox); the multibox steps
 #                     are skipped if there's none
-#   OPENSHELL_VERSION the OpenShell release to install (default: the one the
-#                     host uses, so the inner multibox is tested against it)
 #   OPENSHELL_RPMS    a directory with the openshell and openshell-gateway
 #                     RPMs to install. A sandbox's VMs can't reach github.com,
-#                     so download them in the sandbox and copy them in:
-#                       gh release download v0.1.4 -R NVIDIA/OpenShell \
-#                           -p 'openshell-0.1.4-1.fc44.aarch64.rpm' \
-#                           -p 'openshell-gateway-0.1.4-1.fc44.aarch64.rpm'
-#                     Without it, they're downloaded from GitHub (which works
-#                     in a VM on the host).
+#                     so download them in the sandbox and copy them in (see
+#                     docs/development/developing-in-a-sandbox.md). Without
+#                     it, the latest release's are downloaded from GitHub
+#                     (which works in a VM created on the host).
 
 set -euo pipefail
 
-OPENSHELL_VERSION=${OPENSHELL_VERSION:-0.1.4}
 CREDENTIALS=/run/credentials/@system
 ARCH=$(uname -m)
 
@@ -71,17 +67,23 @@ fi
 
 # --- OpenShell ---
 
+# The RPMs are only built for one Fedora release, but they're static enough.
 if ! rpm -q openshell-gateway >/dev/null 2>&1; then
-    # Only built for one Fedora release, but they're static enough.
-    rpms=("openshell-$OPENSHELL_VERSION-1.fc44.$ARCH.rpm"
-          "openshell-gateway-$OPENSHELL_VERSION-1.fc44.$ARCH.rpm")
     if [ -n "${OPENSHELL_RPMS:-}" ]; then
         step "Installing OpenShell from $OPENSHELL_RPMS"
-        sources=("${rpms[@]/#/$OPENSHELL_RPMS/}")
+        sources=()
+        for name in openshell openshell-gateway; do
+            found=("$OPENSHELL_RPMS/$name"-[0-9]*."$ARCH".rpm)
+            [ -e "${found[0]}" ] || die "no $name-*.$ARCH.rpm in $OPENSHELL_RPMS"
+            sources+=("${found[0]}")
+        done
     else
-        step "Installing OpenShell $OPENSHELL_VERSION from GitHub"
-        base=https://github.com/NVIDIA/OpenShell/releases/download/v$OPENSHELL_VERSION
-        sources=("${rpms[@]/#/$base/}")
+        step "Installing the latest OpenShell release from GitHub"
+        mapfile -t sources < <(
+            curl -fsSL https://api.github.com/repos/ai-openshell/openshell/releases/latest |
+                grep -o '"browser_download_url": *"[^"]*"' | grep -o 'https://[^"]*' |
+                grep -E "/openshell(-gateway)?-[0-9][^/]*\.$ARCH\.rpm\$")
+        [ ${#sources[@]} -eq 2 ] || die "can't find OpenShell's RPMs for $ARCH on GitHub"
     fi
     sudo dnf -y -q install "${sources[@]}"
 fi

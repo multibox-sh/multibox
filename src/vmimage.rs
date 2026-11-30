@@ -311,6 +311,26 @@ pub fn delete(dirs: &Dirs, name: &str) -> Result<()> {
     prune(dirs, &config)
 }
 
+/// The images that VMs can be created from (configured, with a file).
+pub fn summaries(dirs: &Dirs) -> Result<Vec<crate::daemon::protocol::ImageSummary>> {
+    let config = Config::load(dirs)?;
+    let mut out = vec![];
+    for name in config.vmimage_names() {
+        let (Some(image_config), Some(file)) = (config.vmimage(&name), current_file(dirs, &name)?)
+        else {
+            continue;
+        };
+        out.push(crate::daemon::protocol::ImageSummary {
+            name,
+            description: image_config.description,
+            os: file.os,
+            version: file.version,
+            arch: file.arch,
+        });
+    }
+    Ok(out)
+}
+
 pub fn list(dirs: &Dirs) -> Result<()> {
     let config = Config::load(dirs)?;
     let vms = vm::records(dirs)?;
@@ -608,6 +628,16 @@ mod tests {
                 .unwrap()
                 .os,
             "fedora"
+        );
+        let summaries = summaries(&dirs).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(
+            (
+                summaries[0].name.as_str(),
+                summaries[0].os.as_str(),
+                summaries[0].version.as_str()
+            ),
+            ("fedora-45", "fedora", "45")
         );
         // Again: already there.
         import_attached(&dirs, &creds).unwrap();

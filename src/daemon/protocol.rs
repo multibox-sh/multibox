@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on incompatible changes; the daemon refuses other versions.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 /// Requests are small; don't read unbounded lines.
 const MAX_LINE: u64 = 64 * 1024;
 /// Tokens are 64 hex digits; allow some slack, but not much, since the
@@ -69,6 +69,8 @@ pub struct Envelope {
 pub enum Request {
     /// Returns [`Vec<VmInfo>`].
     List,
+    /// The images VMs can be created from. Returns [`Vec<ImageSummary>`].
+    ListImages,
     /// Returns [`Created`].
     Create {
         image: String,
@@ -214,6 +216,18 @@ pub struct VmInfo {
     /// Where to reach the VM from the host, for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+}
+
+/// An image VMs can be created from.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ImageSummary {
+    pub name: String,
+    pub description: String,
+    /// `rhel` or `fedora`.
+    pub os: String,
+    /// E.g. `10.2` or `45`.
+    pub version: String,
+    pub arch: String,
 }
 
 /// A running VM, for the network agent.

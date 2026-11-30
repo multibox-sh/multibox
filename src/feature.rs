@@ -199,7 +199,9 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         name: "vm-egress:openshell",
         description: "VMs: OpenShell's container images",
-        vm_egress: &["ghcr.io", "pkg-containers.githubusercontent.com"],
+        // OpenShell's images are on quay.io (since 0.1.10), whose layers
+        // come from its CDN hosts.
+        vm_egress: &["quay.io", "cdn01.quay.io", "cdn02.quay.io", "cdn03.quay.io"],
         ..NONE
     },
 ];
@@ -339,7 +341,7 @@ pub fn instructions(features: &[&Feature], mirror_host: Option<&str>) -> String 
         egress.push("  - nothing: this sandbox's VMs have no network access".into());
     }
     let fedora = if mirror_host.is_some() {
-        ", and Fedora images (e.g. `fedora-45`) use the Fedora mirror"
+        " (Fedora VMs use the Fedora mirror for packages)"
     } else {
         ""
     };
