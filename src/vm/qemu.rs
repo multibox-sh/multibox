@@ -45,17 +45,27 @@ fn accel() -> &'static str {
     }
 }
 
-/// The machine type for this architecture.
+/// The machine type for this architecture and platform.
+///
+/// On aarch64 under KVM, the GIC has to be one the host can emulate:
+/// qemu's default is GICv2, which KVM nested on Apple silicon doesn't
+/// have (the guest stalls at once), so take the best there is. And
+/// without the ITS (MSIs), since nested there a guest with it hangs as it
+/// probes PCI devices; virtio-pci falls back to INTx.
 fn machine() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(not(target_arch = "aarch64")) {
+        "q35"
+    } else if cfg!(target_os = "macos") {
         "virt"
     } else {
-        "q35"
+        "virt,gic-version=max,its=off"
     }
 }
 
 /// The edk2 (UEFI) firmware: qemu's own copy next to the binary (Homebrew
-/// installs it in `<prefix>/share/qemu`), else the distribution's.
+/// installs it in `<prefix>/share/qemu`), else the distribution's. Fedora's
+/// `QEMU_EFI.fd` is a debug build that floods the console and boots
+/// slowly, so its `QEMU_EFI.silent.fd` comes first.
 fn firmware(qemu: &Path) -> Result<PathBuf> {
     let name = if cfg!(target_arch = "aarch64") {
         "edk2-aarch64-code.fd"
@@ -67,11 +77,12 @@ fn firmware(qemu: &Path) -> Result<PathBuf> {
         candidates.push(prefix.join("share/qemu").join(name));
     }
     candidates.push(Path::new("/usr/share/qemu").join(name));
-    candidates.push(if cfg!(target_arch = "aarch64") {
-        "/usr/share/edk2/aarch64/QEMU_EFI.fd".into()
+    if cfg!(target_arch = "aarch64") {
+        candidates.push("/usr/share/edk2/aarch64/QEMU_EFI.silent.fd".into());
+        candidates.push("/usr/share/edk2/aarch64/QEMU_EFI.fd".into());
     } else {
-        "/usr/share/edk2/ovmf/OVMF_CODE.fd".into()
-    });
+        candidates.push("/usr/share/edk2/ovmf/OVMF_CODE.fd".into());
+    }
     candidates
         .into_iter()
         .find(|p| p.exists())
@@ -83,13 +94,26 @@ fn firmware(qemu: &Path) -> Result<PathBuf> {
         })
 }
 
+/// How to install qemu on this platform, for error messages.
+const INSTALL_HINT: &str = if cfg!(target_os = "macos") {
+    "brew install qemu"
+} else if cfg!(target_arch = "aarch64") {
+    "on Fedora: dnf install qemu-system-aarch64-core edk2-aarch64 qemu-img"
+} else {
+    "on Fedora: dnf install qemu-system-x86-core edk2-ovmf qemu-img"
+};
+
 pub fn check_prerequisites() -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        bail!("qemu VMs are only supported on macOS for now");
+    let qemu = find_exe(QEMU).with_context(|| format!("{QEMU} is required ({INSTALL_HINT})"))?;
+    firmware(&qemu).with_context(|| format!("Install it with: {INSTALL_HINT}"))?;
+    find_exe("qemu-img").with_context(|| format!("qemu-img is required ({INSTALL_HINT})"))?;
+    if cfg!(target_os = "linux") {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .context("qemu VMs need KVM, but /dev/kvm can't be opened")?;
     }
-    let qemu = find_exe(QEMU).with_context(|| format!("{QEMU} is required (brew install qemu)"))?;
-    firmware(&qemu)?;
-    find_exe("qemu-img").context("qemu-img is required (brew install qemu)")?;
     Ok(())
 }
 
