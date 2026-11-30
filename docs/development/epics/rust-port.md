@@ -2,7 +2,7 @@
 
 Plan for replacing the stdlib-only Python `mbox` script with a Rust binary,
 keeping feature parity while moving toward the CLI shape in
-[cli-map.md](../cli-map.md).
+`cli-map.md` (since merged into [future-work.md](../future-work.md)).
 
 ## Status
 
