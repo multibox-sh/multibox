@@ -3,7 +3,7 @@
 Plan for bringing the functionality of
 [mcp-vm-scripts](https://github.com/owtaylor/mcp-vm-scripts) (`mcpvm`) into
 `mbox`. It keeps parity for the core lifecycle but follows the CLI shape in
-[cli-map.md](../cli-map.md).
+`cli-map.md` (since merged into [future-work.md](../future-work.md)).
 
 ## Status
 

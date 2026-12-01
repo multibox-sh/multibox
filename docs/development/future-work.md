@@ -13,12 +13,37 @@ could check (e.g. with `ssh -G <slug>.mbox.test`) and print the
 out to matter, mbox could record each VM's host key (e.g. from cloud-init's
 output) and write a known_hosts file keyed by `<slug>.mbox.test`.
 
-### VM's as Sandbox fixtures
+### Snapshot and restore
 
-Forward the control socket to VM's with a pre-minted credential that is
-scoped to that VM. The sandbox can only create its own vms (though they are
-visible to the host). When the sandbox is deleted, any VMs go with it.
-See [attached-vms.md](epics/attached-vms.md) for the design questions.
+Let an agent snapshot a VM and restore it later, so a test fixture (or the
+multibox dev VM) can be reset cheaply instead of recreated. This was step
+4.4 of [attached-vms.md](epics/attached-vms.md), deferred. APFS clones (raw
+disks under krunkit) and qcow2 overlays (qemu) both make this cheap; the
+disk quota has to count snapshots.
+
+### Linux VM loose ends
+
+qemu-kvm VMs work on aarch64 Linux (attached-vms.md step 5). Left over:
+
+- x86_64 is untested. `-bios OVMF_CODE.fd` probably doesn't boot on Fedora
+  (the split OVMF build wants pflash); it may need `-drive if=pflash` with
+  a copy of `OVMF_VARS.fd`.
+- `--nested` is krunkit-only. On Linux it would be KVM's nesting (`-M
+  virt,virtualization=on` on aarch64, given a host with
+  `kvm-arm.mode=nested`; on x86 just `-cpu host`).
+- Whether `its=off` is needed on a Linux host that isn't itself nested.
+- multibox leaves the host 4G, so an 8G host (or dev VM) can't run a VM
+  with the default 4G. The reserve, or the default, could scale with the
+  host's memory.
+
+### Daemon autostart
+
+The daemon is started on demand by `mbox vm` commands, or by hand. A
+LaunchAgent on macOS and a systemd user unit on Linux would start it at
+login, so a sandbox can create VMs without the user having started it
+first (today a sandbox's client just reports that the daemon isn't
+running). On Linux, VMs are the daemon's children and so in its cgroup,
+so the unit needs `KillMode` thought through.
 
 ### Faster networking for attached VMs on macOS
 
@@ -30,7 +55,7 @@ process and 3 gVisor stacks, against 8 and 1 on Linux. See
 [attached-vm-packet-path.html](epics/attached-vm-packet-path.html) for the hop by
 hop diagrams.
 
-First, measure throughput once step 4 works, on macOS and on Linux
+First, measure throughput, on macOS and on Linux
 (hardware differences will make an exact comparison hard). Run iperf3 to a
 server on the sandbox's loopback (`192.168.200.254` in the guest) to
 measure the tunnel without the egress path.
@@ -121,6 +146,21 @@ We care specifically about RHEL VMs, so they need to be able to install packages
 - Goes against trying to shield credentials from the sandbox
 - Potentially accumulate client registrations at a high tempo
 
+A possible intermediate step: today the org ID and activation key go in the
+cloud-init user-data (`rh_subscription`), and cloud-init keeps copies under
+`/var/lib/cloud` (`user-data.txt*`, `cloud-config.txt`, `obj.pkl`). The ISO
+is only attached at first boot, so only those copies remain. Either:
+
+- `runcmd` installs a one-shot unit that removes them at the next boot
+  (removing them from `runcmd` itself may not work: `obj.pkl` is rewritten
+  at the end of the stage), or
+- keep them out of user-data: pass them as SMBIOS credentials at the first
+  start only (as `--attach-image` passes `mbox.image.*`), and `runcmd`
+  registers with `subscription-manager` from `/run/credentials/@system/`,
+  which doesn't survive a reboot.
+
+Only the entitlement client certificates would then remain in the VM.
+
 We might also want to offer things like:
 
 - Local caching of packages
@@ -130,7 +170,13 @@ We might also want to offer things like:
 
 RHEL and Fedora are supported. Support others (CentOS Stream, etc.) the same
 way: the OS is detected from the image basename, perhaps with `--os` to
-override it. Only RHEL gets subscription registration.
+override it (`mbox vmimage import --os=rhel ...`). Only RHEL gets
+subscription registration.
+
+A very small image (Alpine's cloud-init image boots in about 2 s) would be
+a cheaper fixture where all a test needs is something that boots and
+accepts ssh, but it needs its own variant of the user-data (no `bash` or
+`sudo`). See R7 in [multibox-in-multibox.md](epics/multibox-in-multibox.md).
 
 ### Importing VM images from a URL
 
@@ -139,6 +185,16 @@ image with progress, hashing it as it goes, and records the URL.
 `mbox vmimage update <image-name>` with no URL then re-downloads from the
 recorded URL. That is useful for operating systems with stable download
 URLs, but not for RHEL, whose portal links expire.
+
+## Boxes
+
+### `mbox connect`
+
+`mbox connect [--agent/--shell] <slug>` opens an interactive session in any
+kind of box, by whatever means works: the agent or a shell for a sandbox,
+ssh for a VM. For a sandbox's VM, which the host has no network path to,
+that would mean going through the sandbox (`openshell sandbox exec`, or
+the daemon asking the sandbox's client for a reverse stream).
 
 ## Shell completion
 
@@ -154,6 +210,10 @@ An explicit flag, perhaps `--random-name`/`--rn`, to generate a slug such as
 ## Toolboxes
 
 Basic use case for a Toolbox is Fedora or RHEL development. The user is running on a Mac (though this could also replace Toolbx usage on Linux) and wants to perform a development task that requires native tooling.
+
+```
+mbox toolbox create [registry/image] <slug>
+```
 
 This is _not_ a sandbox, because the developer needs Kerberos credentials, and perhaps SSH credentials as well, and the developer needs root level access within the container to do things like install build prerequisites. It's basically just a container.
 
@@ -175,32 +235,124 @@ Are Toolboxes _persistant_ (user has a RHEL Developer Toolbox or Fedora 46 Toolb
 
 ### Home directory mounting?
 
-## Generic repository/project handling
+## Repositories
+
+### Self-describing repositories and custom features
+
+Repositories are configured with `mbox repo add`, and their sandbox images
+and policy come from a fixed catalog of features (`src/feature.rs`). Do we
+provide a way for a repository to self-describe: list its features, define
+custom ones, or provide a Containerfile? Users might also want features of
+their own in `multibox.toml`.
+
+### More than one repository per sandbox
+
+Sandboxes have exactly one repository, or none (`--no-repo`). Several would
+raise how features and per-repository VM quotas combine.
+
+### Hosts other than GitHub
+
+Only GitHub repositories are supported: `repo add` checks the URL, and the
+`github_ssh_over_https` policy entry and the github-rw provider profile
+both assume github.com. GitLab (including self-hosted instances) is the
+obvious next one.
+
+### Pull requests through the host
+
+**Problem.** A sandbox's repository token is a fine-grained PAT with
+Contents and Pull requests read/write, and the github-rw profile lets the
+sandbox use it for anything on github.com. Contents write is enough to
+*merge* pull requests, push to the default branch and publish releases with
+arbitrary content, so a misbehaving agent can do much more than propose a
+change. And the workflow only works with write access to the repository
+itself: a fine-grained token can't file a pull request from a fork against
+a public repository.
+
+**Proposal.** Sandboxes don't get write credentials at all. The agent asks
+the host to file the pull request, over the daemon protocol, and the host
+pushes and files it with credentials that never enter the sandbox.
+
+In the sandbox:
 
 ```
-mbox repo add https://github.com/rhel-lightspeed/linux-mcp-server
+mbox pr create --title <subject> --body-file <file> [--draft]
 ```
 
-Do we provide a way for a repository to self-describe? To provide a Containerfile?
+The client makes a bundle of the task branch against what it was based on
+(`git bundle create - <base>..HEAD`, e.g. `origin/HEAD..HEAD`) and sends
+a `pr-create` request: the title, the body, the base branch, and the bundle
+base64-encoded. Running it again updates the same pull request. The
+sandbox can't choose the repository: the daemon finds it from the sandbox's
+registration, as it already does for VM quota overrides.
 
-## Working with repo forks
+On the host, the daemon:
 
-THe workflow we are using now _only_ works when you have write access ot the destination repo,
-because a fine-grained access is not capable of filing pull requests against a public repository.
+1. Keeps a bare clone of each repository under
+   `$XDG_CACHE_HOME/multibox/repos/<repo>.git`, and fetches the base branch
+   so the bundle's prerequisites are there.
+2. Checks the bundle: a size limit, `git bundle verify`, exactly one ref,
+   and that its tip descends from the base branch. It fetches it with
+   `transfer.fsckObjects` into a private ref namespace. Nothing is checked
+   out and nothing from the repository is run (a bundle carries no hooks
+   or config).
+3. Pushes it to a branch whose name the host chooses (e.g. `mbox/<task>`),
+   force-pushing on later updates, to the repository's configured push
+   remote: a fork (`repos.<name>.fork`, set with `mbox repo add --fork`),
+   or else the repository itself.
+4. Files the pull request (`owner:branch` from a fork), or finds the one
+   already open for that branch, and returns its URL.
 
-One approach would be to try and use a classic PAT and confine it in the L7 policy to pushing to a particular fork,
-and filing and comemnting on PRs.
+Host credentials: the simplest is the user's own `gh` login (`gh auth
+token`), which can file pull requests from forks, unlike a fine-grained
+PAT. It's broad, but it never leaves the host and the daemon only uses it
+for these steps. A dedicated token per repository is the alternative.
 
-Possibly a better approach would be to have the agent make up a PR bundle (`git format-patch` and a markdown PR body),
-and have `mbox sandbox pr` for the user to run.
+Sandbox credentials become optional and read-only: none for a public
+repository (clone and fetch are anonymous), and a Contents read-only token
+for a private one, under a read-only profile (git smart HTTP reads and API
+GETs only). `gh` keeps working for reading issues and pull requests.
 
-## Manage providers from within mbox
+Open questions:
 
-- Import provider profiles (and update them)
-- Create providers for repositories, inference providers
-  - Sandbox has attached repos, agents
+- Should filing need the user's approval? Filing a pull request is
+  public. Options: always file (the user reviews the pull request on GitHub
+  anyway), or queue the request until the user runs something like `mbox pr
+  approve <sandbox>` (or answers a notification), perhaps per repository.
+  Queueing also covers the earlier idea of the user filing the agent's
+  prepared change by hand.
+- Can the agent comment on, or read review comments on, the pull request
+  without a token? For public repositories, reads are anonymous (with low
+  rate limits). Replying to reviews could be another daemon request.
+- Should the host check the commits (author identity, no changes under
+  `.github/workflows/` without a flag) before pushing? A fork's pull
+  request against a public repository doesn't get the repository's secrets
+  in CI, but one pushed to the repository itself does.
+- The client needs `git` (it's in every image), and the protocol version
+  goes up.
+- The agent instructions say "commit, the user reviews locally"; they'd
+  describe `mbox pr create` instead of `gh pr create`.
 
-## Non-EnMaas inference credentials
+## Agents and inference providers
+
+Repositories' GitHub providers are managed by mbox (`mbox repo add` and
+`set-credentials` create the `github-<repo>` provider, importing the
+github-rw profile if needed). Inference isn't: the enmaas profile and
+provider are set up by hand from the README, and EnMaas is the only
+inference endpoint supported.
+
+A sketch:
+
+```
+mbox agent add [--claude/--codex/--openshell] --endpoint enmaas
+mbox agent list
+```
+
+- Import provider profiles, and update them when mbox's copies change
+  (the enmaas profile gained a second credential for Claude, which existing
+  providers had to be updated for by hand)
+- Create the inference provider and set its credentials
+- Non-EnMaas inference credentials (other endpoints, the agents' own
+  subscriptions)
 
 ## Sandbox refinement
 
@@ -233,6 +385,11 @@ It probably isn't that hard to expose an editing HTTP endpoint out of the contai
 
 ## Terminal integration
 
+### tmux
+
+`mbox select` only supports kitty (`--kitty`, required). A `--tmux` mode
+would open sandboxes in tmux windows instead.
+
 ### Global hotkey for GNOME
 
 We can't do an above-everything popup (without a shell extension) but that doesn't
@@ -240,17 +397,16 @@ really matter very much since we're switching to Kitty anyways.
 
 ## Standing instructions
 
-Have a way to have repository and global instructions that are inserted into agent context in every sandbox.
+Every sandbox with an agent gets generated instructions
+(`containers/sandbox/instructions.md`: the workflow, the network, VMs), but
+they can't be customized. Have a way to add global and per-repository
+instructions to agent context in every sandbox.
 
 ## Backups and archiving
 
 Podman and OpenShell can be fragile and leave a sandbox in a broken state, possibly losing work. Do regular backups of agent sessions and repository state.
 
 After completing a task, we might want to go back and look and the session or possibly resume it, even after the sandbox and underlying container have been deleted.
-
-## MultiBox developed via MultiBox
-
-MultiBox is challenging to fully develop within a sandbox. However, with VM fixtures, it seems possible to have an agent spin up a MultiBox instance. Are there things we could do (standard OS image, skills, etc) to make this more feasible. (Works for MultiBox on Linux, mac specific work can't be done this way.)
 
 ## Dedicated GUI
 

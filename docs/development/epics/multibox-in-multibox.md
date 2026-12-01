@@ -426,9 +426,15 @@ fail in the sandbox for a few weeks.
    `docs/development/developing-in-a-sandbox.md`. Bare sandboxes no longer
    get the inference provider, and `--no-repo` ones don't need a git
    identity, so the inner sandbox works in the dev VM.
-8. **Dogfood**: create a multibox sandbox, have its agent create the dev VM and
+8. ~~**Dogfood**: create a multibox sandbox, have its agent create the dev VM and
    run the setup script, then start on Linux support (attached-vms.md step 5)
-   from there.
+   from there.~~ Done (2026-11-30): a multibox sandbox's agent created and
+   set up a Fedora 45 dev VM and delivered Linux support (attached-vms.md
+   step 5) from there, testing host VMs and an inner sandbox's VMs in the
+   dev VM. R6 is confirmed.
+
+`--attach-image` and `vmimage import-attached` stay, still experimental:
+the dev VM uses them. Revisit if they start to add costs elsewhere.
 
 5 and 6 could swap, but features first means the repository configuration has
 something to refer to from the start.
@@ -585,6 +591,9 @@ current user-data with `rh_subscription` omitted:
   inside the dev VM.
 
 ### R6 - the shared guest subnet
+
+**Confirmed in step 8:** an inner VM's `192.168.200.2` doesn't clash with
+the dev VM's own (attached-vms.md step 5).
 
 Not testable until the whole stack exists, but the risk looks low. An OpenShell
 sandbox's workload namespace has only a loopback address and no routes
