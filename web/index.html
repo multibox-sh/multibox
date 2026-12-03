@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      MultiBox - convenient isolated environments for local development
+    </title>
+    <meta
+      name="description"
+      content="Convenient isolated environments for local development: sandboxes for AI agents, VMs, and toolboxes."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <style>
+      :root {
+        --bg: #ffffff;
+        --bg-alt: #f5f6f8;
+        --fg: #1f2328;
+        --fg-muted: #57606a;
+        --border: #d8dee4;
+        --accent: #2563eb;
+        --header-bg: #16191d;
+        --header-fg: #f0f3f6;
+        --max-width: 68rem;
+        --gutter: 1.25rem;
+        --radius: 0.5rem;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f1114;
+          --bg-alt: #181b20;
+          --fg: #e6e9ed;
+          --fg-muted: #9aa4af;
+          --border: #2c3138;
+          --accent: #6ea8fe;
+          --header-bg: #090a0c;
+        }
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font-family:
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          "Helvetica Neue",
+          Arial,
+          sans-serif;
+        font-size: 1rem;
+        line-height: 1.6;
+      }
+
+      a {
+        color: var(--accent);
+        text-decoration-thickness: 1px;
+        text-underline-offset: 0.15em;
+      }
+
+      h2,
+      h3 {
+        line-height: 1.25;
+        margin: 0 0 0.5rem;
+      }
+
+      .container {
+        max-width: var(--max-width);
+        margin: 0 auto;
+        padding: 0 var(--gutter);
+      }
+
+      /* ---- Site header (intended to be shared with the mdbook docs) ---- */
+
+      .site-header {
+        background: var(--header-bg);
+        color: var(--header-fg);
+      }
+
+      .site-header .container {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem 1.5rem;
+        padding-top: 0.75rem;
+        padding-bottom: 0.75rem;
+      }
+
+      .site-header .brand {
+        color: inherit;
+        font-weight: 700;
+        font-size: 1.25rem;
+        letter-spacing: -0.01em;
+        text-decoration: none;
+      }
+
+      .site-header nav ul {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem 1.25rem;
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      .site-header nav a {
+        color: inherit;
+        opacity: 0.85;
+        text-decoration: none;
+      }
+
+      .site-header nav a:hover,
+      .site-header nav a:focus-visible {
+        opacity: 1;
+        text-decoration: underline;
+      }
+
+      @media (max-width: 22rem) {
+        .site-header nav ul {
+          column-gap: 0.9rem;
+          font-size: 0.9rem;
+        }
+      }
+
+      /* ---- Hero ---- */
+
+      .hero {
+        padding: clamp(3rem, 10vw, 6rem) 0 clamp(2rem, 6vw, 4rem);
+        text-align: center;
+      }
+
+      .hero h1 {
+        font-size: clamp(1.75rem, 5vw, 3rem);
+        line-height: 1.15;
+        letter-spacing: -0.02em;
+        max-width: 22ch;
+        margin: 0 auto;
+      }
+
+      /* ---- Card grids ---- */
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+        gap: var(--gutter);
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      .card {
+        background: var(--bg-alt);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 1.5rem;
+      }
+
+      .card p {
+        margin: 0;
+        color: var(--fg-muted);
+      }
+
+      .card .tag {
+        display: inline-block;
+        margin-left: 0.4rem;
+        padding: 0.05rem 0.5rem;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        color: var(--fg-muted);
+        font-size: 0.75rem;
+        font-weight: 500;
+        vertical-align: middle;
+        white-space: nowrap;
+      }
+
+      .boxes {
+        padding-bottom: clamp(2.5rem, 6vw, 4rem);
+      }
+
+      .features {
+        border-top: 1px solid var(--border);
+        padding: clamp(2.5rem, 6vw, 4rem) 0;
+      }
+
+      .features .card {
+        background: transparent;
+        border: none;
+        padding: 0;
+      }
+
+      .features h3 {
+        font-size: 1.1rem;
+      }
+
+      .features ul ul {
+        margin: 0;
+        padding-left: 1.1rem;
+        color: var(--fg-muted);
+      }
+
+      .features ul ul li + li {
+        margin-top: 0.15rem;
+      }
+
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container">
+        <a class="brand" href="./">MultiBox</a>
+        <nav aria-label="Main">
+          <ul>
+            <li><a href="docs/getting-started">Getting Started</a></li>
+            <li><a href="docs/">Documentation</a></li>
+            <li>
+              <a href="https://github.com/multibox-sh/multibox">GitHub</a>
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <h1>Convenient isolated environments for local development</h1>
+        </div>
+      </section>
+
+      <section class="boxes" aria-labelledby="boxes-heading">
+        <div class="container">
+          <h2 id="boxes-heading" class="visually-hidden">Kinds of boxes</h2>
+          <ul class="grid">
+            <li class="card">
+              <h3>Sandboxes</h3>
+              <p>
+                Develop features with AI agents without exposing your
+                credentials and data to supply chain attacks and prompt
+                injection.
+              </p>
+            </li>
+            <li class="card">
+              <h3>Virtual Machines</h3>
+              <p>
+                Launch a fully configured VM in seconds. Attach a VM to a
+                sandbox to extend agent capabilities.
+              </p>
+            </li>
+            <li class="card">
+              <h3>Toolboxes <span class="tag">coming soon</span></h3>
+              <p>
+                Quickly spin up a Linux environment with the tools and OS you
+                need.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="features" aria-labelledby="features-heading">
+        <div class="container">
+          <h2 id="features-heading" class="visually-hidden">Features</h2>
+          <ul class="grid">
+            <li class="card">
+              <h3>Convenient</h3>
+              <ul>
+                <li>Preconfigured workflows</li>
+                <li>Simple addition of new projects</li>
+                <li>Terminal integration and hotkeys</li>
+              </ul>
+            </li>
+            <li class="card">
+              <h3>Flexible</h3>
+              <ul>
+                <li>Linux, macOS</li>
+                <li>
+                  Claude, Codex, OpenCode
+                  <span class="tag">coming soon</span>
+                </li>
+              </ul>
+            </li>
+            <li class="card">
+              <h3>Standard technologies</h3>
+              <ul>
+                <li>
+                  <a href="https://www.nvidia.com/en-us/ai/openshell/"
+                    >OpenShell</a
+                  >
+                </li>
+                <li><a href="https://podman.io/">Podman</a></li>
+                <li>
+                  <a href="https://github.com/libkrun/krunkit"
+                    >krunkit (libkrun)</a
+                  >
+                </li>
+              </ul>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

@@ -6,9 +6,9 @@
 //!
 //! VMs are run by the daemon ([`manager`]), which is the parent of every
 //! VM process; the `mbox vm` commands here are its clients. Each VM uses a
-//! [`Backend`], chosen when it is created: krunkit by default, or qemu
-//! (experimental) with `vm.backend = "qemu"` in multibox.toml. VMs
-//! currently only work on macOS.
+//! [`Backend`], chosen when it is created: krunkit by default on macOS,
+//! qemu on Linux, or qemu on macOS (experimental) with `vm.backend =
+//! "qemu"` in multibox.toml.
 
 pub mod attach;
 pub mod cloudinit;

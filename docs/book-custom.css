@@ -1,0 +1,15 @@
+.menu-title a {
+  text-decoration: inherit;
+}
+
+.menu-title a:not(:hover) {
+  color: inherit;
+}
+
+.cli-docs table {
+  width: 100%;
+}
+
+.cli-docs th {
+  display: none;
+}
