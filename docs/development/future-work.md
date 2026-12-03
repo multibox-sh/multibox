@@ -1,9 +1,45 @@
+Items marked **(v0.2)** are described in the user guide (`docs/src/`:
+the introduction, getting started, and so on), which is written for v0.2.
+The reference documentation (`docs/src/reference/`) describes the current
+code.
+
 ## VMs
+
+### No VM egress by default, and the Fedora mirror as a feature (v0.2)
+
+Sandboxes get `vm-egress:rhel` by default, and their VMs may reach the
+Fedora mirror whenever `fedora.mirror` is set. That's too loose: many
+sandboxes don't need VMs at all, and allowing Fedora, RHEL, Ubuntu and so
+on by default adds up. Instead:
+
+- No `vm-egress:` feature is a default; repositories that need VM egress
+  list it.
+- Reaching the configured mirror is a feature, `vm-egress:fedora-mirror`
+  (an error, or a warning, if `fedora.mirror` isn't set). Image builds
+  can keep using the mirror regardless.
+
+### Provisioning with full network access
+
+Provisioning a VM (cloud-init: RHEL registration, the first package
+installs) fails outright when the sandbox's policy doesn't allow what it
+needs. Instead, provision a new VM with full network access, as a host VM,
+before the sandbox can use it; then stop it and attach it to the sandbox,
+with the sandbox's controlled network access. The failure mode then
+becomes "can't install packages" rather than "provisioning fails".
+
+### Changing VM egress without recreating the sandbox
+
+Adding a `vm-egress:` feature to a repository (`mbox repo set-features`)
+only takes effect for new sandboxes, since the policy is set when the
+sandbox is created. As a special case, make changes to `vm-egress:`
+features apply to existing sandboxes dynamically, by updating their
+policies' `vm_egress` entry (`openshell policy set` or similar), so the
+sandbox doesn't need to be recreated.
 
 ### Detect whether the ssh config is set up
 
 `mbox vm create` always suggests `ssh <slug>.mbox.test`, which only works
-with the `Host *.mbox.test` block from the README in `~/.ssh/config`. It
+with the `Host *.mbox.test` block from the documentation in `~/.ssh/config`. It
 could check (e.g. with `ssh -G <slug>.mbox.test`) and print the
 `mbox@<ip>` form, or setup instructions, when it isn't.
 
@@ -188,13 +224,16 @@ URLs, but not for RHEL, whose portal links expire.
 
 ## Boxes
 
-### `mbox connect`
+### `mbox connect` (v0.2)
 
 `mbox connect [--agent/--shell] <slug>` opens an interactive session in any
 kind of box, by whatever means works: the agent or a shell for a sandbox,
 ssh for a VM. For a sandbox's VM, which the host has no network path to,
 that would mean going through the sandbox (`openshell sandbox exec`, or
 the daemon asking the sandbox's client for a reverse stream).
+
+Getting started uses `mbox connect --shell <sandbox>` to open a shell for
+reviewing changes with `tuicr`.
 
 ## Shell completion
 
@@ -206,6 +245,14 @@ dynamic completion support.
 
 An explicit flag, perhaps `--random-name`/`--rn`, to generate a slug such as
 `bold-whisk` (mcpvm used adjective-utensil names) instead of requiring one.
+
+## Releases and installation (v0.2)
+
+Installation describes `curl -LsSf https://multibox.sh/install.sh | sh`,
+which downloads the latest release from GitHub and installs it in the
+user's home directory. Neither exists yet: build release binaries (macOS
+aarch64, Linux x86_64 and aarch64) in a GitHub Actions workflow on tags,
+and publish `install.sh` with the website (`web/`).
 
 ## Toolboxes
 
@@ -257,7 +304,7 @@ Only GitHub repositories are supported: `repo add` checks the URL, and the
 both assume github.com. GitLab (including self-hosted instances) is the
 obvious next one.
 
-### Pull requests through the host
+### Pull requests through the host (v0.2)
 
 **Problem.** A sandbox's repository token is a fine-grained PAT with
 Contents and Pull requests read/write, and the github-rw profile lets the
@@ -332,20 +379,39 @@ Open questions:
 - The agent instructions say "commit, the user reviews locally"; they'd
   describe `mbox pr create` instead of `gh pr create`.
 
-## Agents and inference providers
+Getting started describes the user's side: `mbox repo add` checks whether
+the user has a fork of the repository, and if not, offers to create one
+(saying no means filing pull requests fails until they create one), and
+the pull request is filed with `gh` outside the sandbox.
+
+## Agents and inference providers (v0.2)
 
 Repositories' GitHub providers are managed by mbox (`mbox repo add` and
 `set-credentials` create the `github-<repo>` provider, importing the
 github-rw profile if needed). Inference isn't: the enmaas profile and
-provider are set up by hand from the README, and EnMaas is the only
-inference endpoint supported.
+provider are set up by hand (the instructions were removed from the
+README, and aren't in the documentation), and EnMaas is the only
+inference endpoint supported. Every sandbox with an agent gets the
+`enmaas` provider.
 
-A sketch:
+Getting started describes agents and providers as named objects:
 
 ```
-mbox agent add [--claude/--codex/--openshell] --endpoint enmaas
-mbox agent list
+mbox agent create --claude-code claude
+mbox agent create --codex codex
+# Uses ANTHROPIC_API_KEY from the environment
+mbox provider create --anthropic-api-key anthropic --from-existing
+mbox agent create --claude-code --provider anthropic
+mbox sandbox create -a claude -r multibox-sample first-recipe
 ```
+
+- An agent without a provider uses the agent's own login (a Claude or
+  ChatGPT subscription), done in each sandbox.
+- Provider types: `--anthropic-api-key`, and `--redhat-enmaas` for the
+  current EnMaas setup.
+- `sandbox create` takes the agent (`-a <agent>`) and repository
+  (`-r <repo>`) as options and the task as the argument, instead of
+  `--claude`/`--codex` and `<repo>/<task>`.
 
 - Import provider profiles, and update them when mbox's copies change
   (the enmaas profile gained a second credential for Claude, which existing

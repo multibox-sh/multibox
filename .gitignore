@@ -1,3 +1,4 @@
 /target
 .env
 /client/target
+web/docs/

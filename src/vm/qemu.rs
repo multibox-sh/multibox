@@ -1,5 +1,5 @@
-//! The qemu backend: experimental on macOS (`vm.backend = "qemu"` in
-//! multibox.toml), and the planned backend for Linux.
+//! The qemu backend: the backend on Linux, and experimental on macOS
+//! (`vm.backend = "qemu"` in multibox.toml).
 //!
 //! What's specific to qemu, rather than to the platform: qcow2 overlays
 //! backed by the image (no raw conversion or APFS clone; qemu's qcow2 is

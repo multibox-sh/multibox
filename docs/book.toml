@@ -1,0 +1,12 @@
+[book]
+title = "MultiBox"
+authors = ["Owen W. Taylor"]
+language = "en"
+
+[build]
+build-dir = "../web/docs"
+
+[output.html]
+additional-js = ["book-custom.js"]
+additional-css = ["book-custom.css"]
+site-url = "/docs/"
