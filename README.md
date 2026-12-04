@@ -13,7 +13,7 @@ See the [documentation](https://multibox.sh/docs/) for
 [installation](https://multibox.sh/docs/installation.html),
 [getting started](https://multibox.sh/docs/getting-started.html), and the reference.
 
-For developing MultiBox, see [AGENTS.md](AGENTS.md) and
+For developing MultiBox, see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and
 [docs/development/](docs/development/).
 
 MultiBox is licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
