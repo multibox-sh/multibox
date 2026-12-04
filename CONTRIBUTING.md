@@ -122,6 +122,10 @@ that references it. Understand such pull requests will be treated as prototypes,
 and the maintainers might want a different design, a different implementation,
 or reject the feature entirely.
 
+## Reporting security vulnerabilities
+
+See [SECURITY.md](SECURITY.md).
+
 ## Licensing
 
 By contributing to this project, you are licensing your contributions under the
