@@ -42,6 +42,46 @@ cargo clippy --all-targets --manifest-path client/Cargo.toml -- -D warnings
 cargo test --manifest-path client/Cargo.toml
 ```
 
+## Conventions
+
+Beyond ordinary good Rust practice:
+
+### Code
+
+- Sandboxes are untrusted. Everything the daemon gets from one (requests,
+  names, the token line, frames) may be hostile: bound what's read, and keep
+  each sandbox to its own VMs.
+- Sandbox policy (features' `policy` and `vm_egress`) should allow as
+  little as works. Loosening, such as `tls: skip`, gets a comment saying why.
+- Pre-1.0, there's no compatibility to keep: existing sandboxes may need
+  recreating (their client was built from older sources), and config keys
+  and feature names can change. Don't add migration code. Do bump
+  `PROTOCOL_VERSION` on incompatible protocol changes, so mismatches fail
+  clearly.
+- Blocking I/O and threads, no async runtime. New dependencies need a
+  reason; the client crate, rebuilt in every sandbox image, especially so.
+- Run external programs with the helpers in `src/exec.rs` (`argv!`,
+  `command`), and use `exec::quote` for anything passed to a shell.
+- macOS and Linux are both supported: keep platform-specific code behind
+  `cfg` or the VM backends, and don't break one platform while changing
+  the other.
+- Comments document the code as it is, not what was fixed.
+
+### Commits and pull requests
+
+- Independently reviewable steps of a larger plan go in separate PRs
+  (stacked pull requests, if they don't separate cleanly).
+- Within a PR, a commit restructures code, adds a feature, or fixes a bug;
+  don't combine these.
+- Don't leave code ugly or hacky just to keep a PR small, but don't do a
+  big restructure just to make things a bit tidier.
+- Commit messages say what was wrong, and why, and what was done about it.
+  Alternatives considered and testing done go in the PR description, if
+  anywhere.
+- Commits written with an agent get an `Assisted-by: <agent> (<model>)`
+  trailer, e.g. `Assisted-by: Claude Code (Claude Opus 5.5)`, instead of
+  `Co-Authored-By`.
+
 ## In a multibox sandbox
 
 If you're working on multibox inside a multibox sandbox, read

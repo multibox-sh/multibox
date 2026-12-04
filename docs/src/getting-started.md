@@ -38,7 +38,7 @@ mbox sandbox create -a claude -r multibox-sample first-recipe
 If you don't already have a fork of the `multibox-sample` repository,
 you will be prompted if you want to create one.
 If you say no, then PR creation will fail unless you create one manually.
-That's fine here, though feel free to create a fork and a PR - PR's will be closed automatically.
+That's fine here, though feel free to create a fork and a PR - PRs will be closed automatically.
 
 After logging into Claude and going through the setup questions, prompt the agent to make a change:
 
