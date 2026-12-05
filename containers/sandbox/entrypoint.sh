@@ -56,11 +56,11 @@ EOF
         # EnMaas's Anthropic API wants the key as x-api-key (ANTHROPIC_API_KEY),
         # and OpenShell only puts a provider credential where the provider's
         # profile says: ENMAAS_ANTHROPIC_KEY is the x-api-key one (see
-        # providers/enmaas.yaml).
+        # providers/redhat-enmaas.yaml).
         if [ -z "${ENMAAS_ANTHROPIC_KEY:-}" ] ; then
-            echo "The enmaas provider has no ENMAAS_ANTHROPIC_KEY; on the host, update it with:" 1>&2
-            echo "  openshell profile update --file providers/enmaas.yaml enmaas" 1>&2
-            echo "  ENMAAS_ANTHROPIC_KEY=\$ENMAAS_KEY openshell provider update enmaas --credential ENMAAS_ANTHROPIC_KEY" 1>&2
+            echo "The enmaas provider has no ENMAAS_ANTHROPIC_KEY; on the host, recreate it with:" 1>&2
+            echo "  openshell provider delete enmaas" 1>&2
+            echo "  mbox provider create --redhat-enmaas enmaas" 1>&2
             echo "and recreate this sandbox. Starting a shell instead." 1>&2
             exec /bin/bash
         fi

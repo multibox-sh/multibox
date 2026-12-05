@@ -15,6 +15,7 @@ mbox <COMMAND>
 | [`mbox config`](configuration.md)                | Get and set values in `~/.config/multibox/multibox.toml` |
 | [`mbox feature`](repository-features.md)         | Features for sandbox images and policy                 |
 | [`mbox repo`](repositories.md)                   | Manage the repositories sandboxes are created for      |
+| [`mbox provider`](providers.md)                  | Manage the inference providers agents use              |
 
 `mbox help <COMMAND>...`, or `--help` after any command, describes a command and its options.
 `mbox --version` prints the version.

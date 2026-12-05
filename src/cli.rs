@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::daemon::protocol::{VmOptions, parse_size_mib};
 use crate::project::Client;
+use crate::provider::ProviderType;
 
 #[derive(Debug, Parser)]
 #[command(name = "mbox", about = "Manage development sandboxes", version)]
@@ -41,6 +42,9 @@ pub enum Command {
     /// Manage the repositories sandboxes are created for
     #[command(subcommand)]
     Repo(RepoCommand),
+    /// Manage the inference providers agents use
+    #[command(subcommand)]
+    Provider(ProviderCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -298,6 +302,56 @@ pub enum RepoCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum ProviderCommand {
+    /// Create an inference provider, storing its API key in OpenShell
+    Create {
+        #[command(flatten)]
+        provider_type: ProviderTypeArgs,
+        /// Read the key from the environment (ANTHROPIC_API_KEY,
+        /// OPENAI_API_KEY or ENMAAS_KEY) instead of asking for it
+        #[arg(long)]
+        from_existing: bool,
+        /// Name for the provider, e.g. anthropic
+        name: String,
+    },
+    /// List inference providers
+    List,
+    /// Replace a provider's API key
+    SetCredentials {
+        /// Read the key from the environment instead of asking for it
+        #[arg(long)]
+        from_existing: bool,
+        name: String,
+    },
+    /// Delete a provider, and its key
+    Delete { name: String },
+}
+
+/// The type of an inference provider.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct ProviderTypeArgs {
+    /// The Anthropic API, with an API key (for Claude Code)
+    #[arg(long)]
+    pub anthropic_api_key: bool,
+    /// The OpenAI API, with an API key (for Codex)
+    #[arg(long)]
+    pub openai_api_key: bool,
+    /// Red Hat EnMaas (for Claude Code and Codex)
+    #[arg(long)]
+    pub redhat_enmaas: bool,
+}
+
+impl ProviderTypeArgs {
+    pub fn provider_type(&self) -> ProviderType {
+        match (self.anthropic_api_key, self.openai_api_key) {
+            (true, _) => ProviderType::AnthropicApiKey,
+            (_, true) => ProviderType::OpenaiApiKey,
+            _ => ProviderType::RedhatEnmaas,
+        }
+    }
+}
+#[derive(Debug, Subcommand)]
 pub enum FeatureCommand {
     /// List the available features
     List,
@@ -382,5 +436,42 @@ mod tests {
             }
         );
         assert!(Cli::try_parse_from(["mbox", "vm", "create", "-i", "i", "-m", "8X", "v"]).is_err());
+    }
+
+    #[test]
+    fn parse_provider_create() {
+        let cli = Cli::try_parse_from([
+            "mbox",
+            "provider",
+            "create",
+            "--redhat-enmaas",
+            "--from-existing",
+            "enmaas",
+        ])
+        .unwrap();
+        let Command::Provider(ProviderCommand::Create {
+            provider_type,
+            from_existing,
+            name,
+        }) = cli.command
+        else {
+            panic!()
+        };
+        assert_eq!(provider_type.provider_type(), ProviderType::RedhatEnmaas);
+        assert!(from_existing);
+        assert_eq!(name, "enmaas");
+        // Exactly one type.
+        assert!(Cli::try_parse_from(["mbox", "provider", "create", "p"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "mbox",
+                "provider",
+                "create",
+                "--anthropic-api-key",
+                "--openai-api-key",
+                "p"
+            ])
+            .is_err()
+        );
     }
 }

@@ -1,5 +1,6 @@
 //! Talking to the `openshell` CLI.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -86,12 +87,27 @@ pub fn shell_argv(openshell: &Path, name: &str) -> Argv {
     argv![openshell, "sandbox", "exec", "-n", name, "--", "/bin/bash"]
 }
 
+/// The names of OpenShell's providers.
+pub fn provider_names(openshell: &Path) -> Result<HashSet<String>> {
+    Ok(parse_provider_names(&run(&argv![
+        openshell, "provider", "list"
+    ])?))
+}
+
+/// The names in `openshell provider list`'s table (the first column, after
+/// the header).
+fn parse_provider_names(table: &str) -> HashSet<String> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Whether OpenShell has a provider named `name`.
 pub fn provider_exists(openshell: &Path, name: &str) -> bool {
-    run(&argv![openshell, "provider", "list"]).is_ok_and(|out| {
-        out.lines()
-            .any(|l| l.split_whitespace().next() == Some(name))
-    })
+    provider_names(openshell).is_ok_and(|names| names.contains(name))
 }
 
 /// Import provider profile `id` (the YAML `profile`) if OpenShell doesn't
@@ -224,5 +240,16 @@ mod tests {
             crate::exec::display(&store_credentials_argv(p, "g", "github-rw", &["A"], true)),
             "openshell provider update g --credential A"
         );
+    }
+
+    #[test]
+    fn provider_list() {
+        let names = parse_provider_names(
+            "NAME    TYPE           CREDENTIAL_KEYS   CONFIG_KEYS\n\
+             enmaas  redhat-enmaas  2                 0\n\
+             github-mb  github-rw  1  0\n",
+        );
+        assert_eq!(names, ["enmaas".to_string(), "github-mb".into()].into());
+        assert!(parse_provider_names("No providers found.\n").is_empty());
     }
 }
