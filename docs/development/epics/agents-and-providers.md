@@ -143,33 +143,39 @@ Not yet verified (to check in the step that needs it):
   subscription. It uses the existing `codex-api.yaml`, renamed.
 - Q3. **`sandbox create` requires `-a <agent>` or `--no-agent`, and
   `-r <repo>` or `--no-repo`.** The task is positional.
-- Q4. OpenShell provider names. Proposed: the same name as the `mbox`
-  provider (so `openshell provider list` shows `anthropic`). `mbox`
-  refuses provider names of the form `github-<repo>` for a configured
-  repository, and refuses to create a provider over an existing OpenShell
-  provider that it doesn't know about. The alternative is a prefix
-  (`inference-<name>`), which can't collide with anything but is longer
-  to read.
-- Q5. Subscription logins put a long-lived token inside the sandbox,
-  where the agent (or anything it runs) can read and send it anywhere the
-  policy allows. Provider keys never enter the sandbox. Is that
-  acceptable as the default for agents without a provider, with the
-  documentation saying so? The policy only opens the login hosts to the
-  agent's own binary, which limits but doesn't remove the exposure.
-- Q6. Changing an agent. Proposed: no `agent set` for now. `delete` and
-  `create` again, since an agent is two settings. Existing sandboxes
-  keep what they were created with either way.
-- Q7. Deleting a provider that agents use. Proposed: refuse, naming the
-  agents. Deleting an agent or provider leaves existing sandboxes working,
-  as `repo delete` leaves the GitHub provider. The OpenShell provider is
-  deleted with the `mbox` one, since providers aren't per repository the
-  way GitHub tokens are. (Should that wait until no sandbox uses it?)
-- Q8. `wait_for_inference`. Proposed: drop it, since it's never been seen
-  to wait and it only knows EnMaas.
+- Q4. **OpenShell providers have the same name as the `mbox` provider**,
+  with no prefix (so `openshell provider list` shows `anthropic`).
+  `mbox` refuses to create a provider over an existing OpenShell provider
+  that it doesn't know about. Collisions (e.g. with a repository's
+  `github-<repo>`) are dealt with if they turn out to matter.
+- Q5. **Subscription logins are allowed, though the token is in the
+  sandbox.** The agent (or anything it runs) can read the long-lived
+  login token and send it anywhere the policy allows, unlike a provider
+  key, which never enters the sandbox. There's no way around that without
+  a lot of complexity, most of the sandbox's value remains, and using
+  mbox with a subscription is important. The policy only opens the login
+  hosts to the agent's own binary, and the documentation says what's
+  exposed.
+- Q6. **No `agent set` for now.** `delete` and `create` again, since an
+  agent is two settings.
+- Q7. **Agents and providers in use can't be deleted.** `agent delete`
+  refuses while a sandbox uses the agent, and `provider delete` refuses
+  while an agent or a sandbox uses the provider, naming them. Otherwise
+  either a sandbox goes on using a credential the user thinks is deleted,
+  or it stops working. To know which sandboxes use what, the sandbox's
+  registration (`src/daemon/registry.rs`, which already records its
+  repository) also records its agent and provider. Only registrations
+  of sandboxes that still exist in OpenShell count. Deleting a provider
+  deletes its OpenShell provider too.
+- Q8. **`wait_for_inference` is dropped**, in its own commit at the start
+  of the work. It's never been seen to wait and it only knows EnMaas. It
+  can be brought back if the problem comes back.
 
 ## Plan of work
 
 ### Step 1 - Inference providers
+
+First, a commit dropping `wait_for_inference` from the entrypoint (Q8).
 
 `mbox provider create|list|set-credentials|delete`, `[providers.<name>]`
 in the configuration, and profiles for the three types (Anthropic key
@@ -178,7 +184,8 @@ new, `codex-api.yaml` renamed to `openai-api-key.yaml`, `enmaas.yaml`).
 first (a separate restructuring commit). Reference documentation for
 `mbox provider`.
 
-Nothing uses the providers yet: sandboxes still get `enmaas`.
+Nothing uses the providers yet: sandboxes still get `enmaas`. So
+`provider delete` doesn't check for users until step 2.
 
 ### Step 2 - Agents, and choosing them in `sandbox create`
 
@@ -191,10 +198,11 @@ Nothing uses the providers yet: sandboxes still get `enmaas`.
   and `launch_create_window` are updated to match.
 - `create_argv` adds the agent's provider instead of `enmaas`, and passes
   the agent type and provider type (replacing `SBOX_CLIENT`).
+- Sandbox registrations record the agent and provider. `agent delete`
+  and `provider delete` refuse while they're in use (Q7).
 - The entrypoint configures each agent for each provider type it
   supports: the EnMaas setup moves into the `redhat-enmaas` cases, and the
-  Anthropic and OpenAI key cases are added. `wait_for_inference` is
-  dropped (Q8).
+  Anthropic and OpenAI key cases are added.
 - Reference documentation for `mbox agent` and the new `sandbox create`.
   Getting Started is checked against it.
 
