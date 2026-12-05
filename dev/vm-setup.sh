@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # Set up a Fedora dev VM for working on multibox's Linux support from a
-# multibox sandbox (docs/development/epics/multibox-in-multibox.md).
+# multibox sandbox (docs/development/developing-in-a-sandbox.md).
 #
 # Run as the VM's 'mbox' user, in a VM created with something like:
 #

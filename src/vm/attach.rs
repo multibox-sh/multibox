@@ -1,6 +1,6 @@
 //! Experimental: images attached to a VM as extra disks (`vm create
 //! --attach-image`), for running multibox inside a VM
-//! (docs/development/epics/multibox-in-multibox.md). Kept to this module
+//! (docs/development/developing-in-a-sandbox.md). Kept to this module
 //! and a few hooks, so that it can be taken out again.
 //!
 //! The guest sees each attached image as a block device holding the bytes

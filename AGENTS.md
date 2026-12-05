@@ -3,8 +3,10 @@
 `mbox` creates OpenShell sandboxes for coding agents, and VMs (krunkit or
 qemu) that sandboxes can use as test fixtures. See the user documentation
 in `docs/src/` (an mdbook, published at https://multibox.sh/docs/) for what
-it does, and `docs/development/` for plans (`epics/`) and ideas
-(`future-work.md`).
+it does, and `docs/development/` for notes on developing multibox.
+Planned work is in GitHub issues
+(https://github.com/multibox-sh/multibox/issues); see `CONTRIBUTING.md` for
+how larger features are planned.
 
 ## Layout
 
@@ -26,8 +28,8 @@ The reference chapters (`docs/src/reference/`) describe the code as it is:
 when changing a command, its options or its behavior, update them too.
 `cargo test` checks that every command, argument and option has an entry
 there. The other chapters describe the next release, v0.2; where they get
-ahead of the code, the difference is in `docs/development/future-work.md`,
-marked (v0.2).
+ahead of the code, the difference is in GitHub issues in the v0.2
+milestone.
 
 ## Checks
 
