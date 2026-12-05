@@ -35,7 +35,6 @@ endpoints:
 binaries:
   - /sandbox/.local/bin/claude
   - /sandbox/.local/share/claude/versions/*
-  - /usr/bin/curl
   - /usr/bin/codex
   - /usr/local/bin/codex
   - /usr/lib/node_modules/@openai/**

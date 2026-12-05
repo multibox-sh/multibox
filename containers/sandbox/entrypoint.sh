@@ -46,34 +46,6 @@ if ! $RESUME ; then
     RESUMING=false
 fi
 
-# Wait until the inference server is reachable before starting the agent.
-# This was added after claude failed to talk to the server at startup a few times;
-# it has never actually needed to wait since, so it may not be fixing
-# anything. (Any HTTP response counts as reachable.)
-wait_for_inference() {
-    local url="https://api.enmaas.devshift.net/v1/models"
-    local i
-    for i in $(seq 1 10) ; do
-        if curl --silent --max-time 5 --output /dev/null \
-                --header "Authorization: Bearer $ENMAAS_KEY" "$url" ; then
-            return 0
-        fi
-        echo "Waiting for $url to become available ($i/10)" 1>&2
-        sleep 1
-    done
-    return 1
-}
-
-case "$SBOX_CLIENT" in
-    claude|codex)
-        if ! wait_for_inference ; then
-            echo "Can't reach the inference server; starting a shell for debugging" 1>&2
-            /bin/bash
-            exit 1
-        fi
-        ;;
-esac
-
 case "$SBOX_CLIENT" in
     codex)
         if ! [ -f "$HOME/.codex/config.toml" ] ; then
