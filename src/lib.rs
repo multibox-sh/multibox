@@ -14,6 +14,7 @@ pub mod paths;
 pub mod project;
 pub mod repo;
 pub mod sandbox;
+pub mod secret;
 pub mod tui;
 pub mod vm;
 pub mod vmimage;

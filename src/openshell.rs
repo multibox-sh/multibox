@@ -1,12 +1,13 @@
 //! Talking to the `openshell` CLI.
 
 use std::path::Path;
+use std::process::Stdio;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer};
 
 use crate::argv;
-use crate::exec::{Argv, run};
+use crate::exec::{Argv, command, run};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct Sandbox {
@@ -85,6 +86,80 @@ pub fn shell_argv(openshell: &Path, name: &str) -> Argv {
     argv![openshell, "sandbox", "exec", "-n", name, "--", "/bin/bash"]
 }
 
+/// Whether OpenShell has a provider named `name`.
+pub fn provider_exists(openshell: &Path, name: &str) -> bool {
+    run(&argv![openshell, "provider", "list"]).is_ok_and(|out| {
+        out.lines()
+            .any(|l| l.split_whitespace().next() == Some(name))
+    })
+}
+
+/// Import provider profile `id` (the YAML `profile`) if OpenShell doesn't
+/// have it.
+pub fn ensure_profile(openshell: &Path, id: &str, profile: &str) -> Result<()> {
+    let profiles = run(&argv![openshell, "profile", "list"])?;
+    if profiles
+        .lines()
+        .any(|l| l.split_whitespace().next() == Some(id))
+    {
+        return Ok(());
+    }
+    eprintln!("Importing the {id} provider profile into OpenShell");
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join(format!("{id}.yaml"));
+    std::fs::write(&file, profile)?;
+    run(&argv![openshell, "profile", "import", "--file", &file])?;
+    Ok(())
+}
+
+/// The command that creates provider `name` of type `profile`, or (if
+/// `exists`) updates its credentials. Each credential is named, and its
+/// value is passed in the environment variable of that name.
+fn store_credentials_argv(
+    openshell: &Path,
+    name: &str,
+    profile: &str,
+    credentials: &[&str],
+    exists: bool,
+) -> Argv {
+    let mut args = if exists {
+        argv![openshell, "provider", "update", name]
+    } else {
+        argv![
+            openshell, "provider", "create", "--name", name, "--type", profile
+        ]
+    };
+    for credential in credentials {
+        args.extend(argv!["--credential", credential]);
+    }
+    args
+}
+
+/// Store credentials in OpenShell provider `name` of type `profile`,
+/// creating it if needed. `credentials` are (name, value) pairs; the values
+/// go through the environment, not the command line. Returns whether the
+/// provider was created.
+pub fn store_credentials(
+    openshell: &Path,
+    name: &str,
+    profile: &str,
+    credentials: &[(&str, &str)],
+) -> Result<bool> {
+    let exists = provider_exists(openshell, name);
+    let names: Vec<&str> = credentials.iter().map(|(n, _)| *n).collect();
+    let status = command(&store_credentials_argv(
+        openshell, name, profile, &names, exists,
+    ))
+    .envs(credentials.iter().copied())
+    .stdout(Stdio::null())
+    .status()
+    .context("Failed to run openshell")?;
+    if !status.success() {
+        bail!("Couldn't store the credentials in OpenShell provider '{name}'");
+    }
+    Ok(!exists)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +204,25 @@ mod tests {
                 "--page-token",
                 "tok"
             ]
+        );
+    }
+
+    #[test]
+    fn credentials_args() {
+        let p = Path::new("openshell");
+        assert_eq!(
+            crate::exec::display(&store_credentials_argv(
+                p,
+                "g",
+                "github-rw",
+                &["A", "B"],
+                false
+            )),
+            "openshell provider create --name g --type github-rw --credential A --credential B"
+        );
+        assert_eq!(
+            crate::exec::display(&store_credentials_argv(p, "g", "github-rw", &["A"], true)),
+            "openshell provider update g --credential A"
         );
     }
 }

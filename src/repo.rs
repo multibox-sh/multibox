@@ -5,18 +5,18 @@
 //! `github-<repo>`, of the `github-rw` type (`providers/github-rw.yaml`,
 //! imported as needed). Its sandboxes get that provider.
 
-use std::io::{BufRead, IsTerminal, Write};
-use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 
 use crate::argv;
 use crate::config::{Config, Repo};
-use crate::exec::{command, find_exe, run};
+use crate::exec::{command, find_exe};
 use crate::feature;
+use crate::openshell;
 use crate::paths::Dirs;
 use crate::project::{Client, MAX_NAME_LEN, is_valid_slug};
+use crate::secret::read_secret;
 
 /// The OpenShell provider profile for repositories' tokens.
 const GITHUB_RW_PROFILE: &str = include_str!("../providers/github-rw.yaml");
@@ -109,7 +109,9 @@ pub fn add(
     eprintln!("Added repository '{name}' (sandboxes: {prefix}-<task>)");
     if credentials {
         set_credentials(name)?;
-    } else if find_exe("openshell").is_ok_and(|o| provider_exists(&o, &provider_name(name))) {
+    } else if find_exe("openshell")
+        .is_ok_and(|o| openshell::provider_exists(&o, &provider_name(name)))
+    {
         eprintln!(
             "Its sandboxes get the existing OpenShell provider '{}'",
             provider_name(name)
@@ -184,55 +186,6 @@ pub fn delete(dirs: &Dirs, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Read a token from the terminal without echoing it (or a line from
-/// stdin, if it isn't a terminal).
-fn read_token(prompt: &str) -> Result<String> {
-    let stdin = std::io::stdin();
-    let tty = stdin.is_terminal();
-    if tty {
-        eprint!("{prompt}");
-        std::io::stderr().flush()?;
-        let _ = std::process::Command::new("stty").arg("-echo").status();
-    }
-    let mut line = String::new();
-    let result = stdin.lock().read_line(&mut line);
-    if tty {
-        let _ = std::process::Command::new("stty").arg("echo").status();
-        eprintln!();
-    }
-    result.context("Can't read the token")?;
-    let token = line.trim().to_string();
-    if token.is_empty() {
-        bail!("No token given");
-    }
-    Ok(token)
-}
-
-/// Whether OpenShell has a provider named `name`.
-fn provider_exists(openshell: &Path, name: &str) -> bool {
-    run(&argv![openshell, "provider", "list"]).is_ok_and(|out| {
-        out.lines()
-            .any(|l| l.split_whitespace().next() == Some(name))
-    })
-}
-
-/// Import the github-rw provider profile if OpenShell doesn't have it.
-fn ensure_profile(openshell: &Path) -> Result<()> {
-    let profiles = run(&argv![openshell, "profile", "list"])?;
-    if profiles
-        .lines()
-        .any(|l| l.split_whitespace().next() == Some(GITHUB_RW))
-    {
-        return Ok(());
-    }
-    eprintln!("Importing the {GITHUB_RW} provider profile into OpenShell");
-    let dir = tempfile::tempdir()?;
-    let file = dir.path().join(format!("{GITHUB_RW}.yaml"));
-    std::fs::write(&file, GITHUB_RW_PROFILE)?;
-    run(&argv![openshell, "profile", "import", "--file", &file])?;
-    Ok(())
-}
-
 /// `mbox repo set-credentials`: store a GitHub token in the repository's
 /// OpenShell provider, creating it if needed.
 pub fn set_credentials(name: &str) -> Result<()> {
@@ -241,7 +194,7 @@ pub fn set_credentials(name: &str) -> Result<()> {
         .repo(name)
         .with_context(|| format!("No repository '{name}'"))?;
     let openshell = find_exe("openshell")?;
-    ensure_profile(&openshell)?;
+    openshell::ensure_profile(&openshell, GITHUB_RW, GITHUB_RW_PROFILE)?;
     eprintln!(
         "Sandboxes for '{name}' get a GitHub token for {}.\n\
          Use a fine-grained personal access token (https://github.com/settings/personal-access-tokens)\n\
@@ -249,43 +202,17 @@ pub fn set_credentials(name: &str) -> Result<()> {
          can use it for anything on github.com that the token allows.",
         repo.url
     );
-    let token = read_token("GitHub token: ")?;
+    let token = read_secret("GitHub token: ")?;
     let provider = provider_name(name);
-    let exists = provider_exists(&openshell, &provider);
-    // The token goes through the environment, not the command line.
-    let args = if exists {
-        argv![
-            &openshell,
-            "provider",
-            "update",
-            &provider,
-            "--credential",
-            "GITHUB_TOKEN"
-        ]
-    } else {
-        argv![
-            &openshell,
-            "provider",
-            "create",
-            "--name",
-            &provider,
-            "--type",
-            GITHUB_RW,
-            "--credential",
-            "GITHUB_TOKEN"
-        ]
-    };
-    let status = command(&args)
-        .env("GITHUB_TOKEN", &token)
-        .stdout(Stdio::null())
-        .status()
-        .context("Failed to run openshell")?;
-    if !status.success() {
-        bail!("Couldn't store the token in OpenShell provider '{provider}'");
-    }
+    let created = openshell::store_credentials(
+        &openshell,
+        &provider,
+        GITHUB_RW,
+        &[("GITHUB_TOKEN", &token)],
+    )?;
     eprintln!(
         "{} OpenShell provider '{provider}'",
-        if exists { "Updated" } else { "Created" }
+        if created { "Created" } else { "Updated" }
     );
     Ok(())
 }
