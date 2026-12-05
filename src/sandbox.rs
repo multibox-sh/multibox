@@ -106,7 +106,8 @@ pub fn create_argv(
     if let Some(repo) = &spec.repo {
         args.extend(argv!["--provider", repo::provider_name(&repo.name)]);
     }
-    // Inference, for the agent.
+    // Inference, for the agent: an EnMaas provider named enmaas (mbox
+    // provider create --redhat-enmaas enmaas).
     if client != Client::Bare {
         args.extend(argv!["--provider", "enmaas"]);
     }

@@ -278,6 +278,35 @@ impl Config {
     }
 }
 
+impl Config {
+    /// The names of the inference providers, in the order they're
+    /// configured.
+    pub fn provider_names(&self) -> Vec<String> {
+        self.entry_names("providers")
+    }
+
+    /// The type of inference provider `name`, if it exists.
+    pub fn provider_type(&self, name: &str) -> Option<String> {
+        self.item(&["providers".into(), name.into()])?
+            .as_table_like()?;
+        Some(
+            self.get_path(&["providers", name, "type"])
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Add or replace inference provider `name`.
+    pub fn set_provider(&mut self, name: &str, provider_type: &str) {
+        self.entry_mut("providers", name)
+            .insert("type", toml_edit::value(provider_type));
+    }
+
+    /// Remove an inference provider; returns false if it didn't exist.
+    pub fn remove_provider(&mut self, name: &str) -> bool {
+        self.remove_entry("providers", name)
+    }
+}
+
 fn remove_path(table: &mut dyn TableLike, path: &[String]) -> bool {
     let (first, rest) = path.split_first().unwrap();
     if rest.is_empty() {
@@ -423,5 +452,24 @@ mod tests {
         c.save().unwrap();
         let c = Config::load(&dirs).unwrap();
         assert_eq!(c.get("rhel.org_id").unwrap().as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn providers() {
+        let mut c = config("[rhel]\norg_id = \"1\"\n");
+        c.set_provider("anthropic", "anthropic-api-key");
+        c.set_provider("enmaas", "redhat-enmaas");
+        assert_eq!(c.provider_names(), ["anthropic", "enmaas"]);
+        assert_eq!(c.provider_type("enmaas").as_deref(), Some("redhat-enmaas"));
+        assert_eq!(c.provider_type("nope"), None);
+        assert!(
+            c.doc
+                .to_string()
+                .contains("[providers.anthropic]\ntype = \"anthropic-api-key\"\n")
+        );
+        assert!(c.remove_provider("anthropic"));
+        assert!(!c.remove_provider("anthropic"));
+        assert!(c.remove_provider("enmaas"));
+        assert_eq!(c.doc.to_string(), "[rhel]\norg_id = \"1\"\n");
     }
 }
