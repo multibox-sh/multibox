@@ -6,7 +6,8 @@ task in one [repository](repositories.md): the repository is cloned inside it, o
 new branch named after the task, and a coding agent is started there.
 
 The sandbox's image and policy are generated from its [features](repository-features.md),
-and it gets the repository's GitHub token. It can create [virtual machines](virtual-machines.md#vms-in-a-sandbox)
+and it gets the repository's GitHub token and, if it has an agent, the [inference provider](providers.md)
+named `enmaas`. It can create [virtual machines](virtual-machines.md#vms-in-a-sandbox)
 of its own.
 
 Once created, a sandbox is an ordinary OpenShell sandbox, and is otherwise managed with

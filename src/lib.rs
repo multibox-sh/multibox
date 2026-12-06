@@ -12,8 +12,10 @@ pub mod list;
 pub mod openshell;
 pub mod paths;
 pub mod project;
+pub mod provider;
 pub mod repo;
 pub mod sandbox;
+pub mod secret;
 pub mod tui;
 pub mod vm;
 pub mod vmimage;
@@ -37,6 +39,7 @@ pub fn main() -> i32 {
             (Ok(0), false)
         }
         Command::Repo(cmd) => (commands::repo(cmd), false),
+        Command::Provider(cmd) => (commands::provider(cmd), false),
         Command::Sandbox(SandboxCommand::BuildImage {
             client,
             features,

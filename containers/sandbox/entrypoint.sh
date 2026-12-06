@@ -31,34 +31,6 @@ else
     fi
 fi
 
-# Wait until the inference server is reachable before starting the agent.
-# This was added after claude failed to talk to the server at startup a few times;
-# it has never actually needed to wait since, so it may not be fixing
-# anything. (Any HTTP response counts as reachable.)
-wait_for_inference() {
-    local url="https://api.enmaas.devshift.net/v1/models"
-    local i
-    for i in $(seq 1 10) ; do
-        if curl --silent --max-time 5 --output /dev/null \
-                --header "Authorization: Bearer $ENMAAS_KEY" "$url" ; then
-            return 0
-        fi
-        echo "Waiting for $url to become available ($i/10)" 1>&2
-        sleep 1
-    done
-    return 1
-}
-
-case "$SBOX_CLIENT" in
-    claude|codex)
-        if ! wait_for_inference ; then
-            echo "Can't reach the inference server; starting a shell for debugging" 1>&2
-            /bin/bash
-            exit 1
-        fi
-        ;;
-esac
-
 case "$SBOX_CLIENT" in
     codex)
         if ! [ -f "$HOME/.codex/config.toml" ] ; then
@@ -84,11 +56,11 @@ EOF
         # EnMaas's Anthropic API wants the key as x-api-key (ANTHROPIC_API_KEY),
         # and OpenShell only puts a provider credential where the provider's
         # profile says: ENMAAS_ANTHROPIC_KEY is the x-api-key one (see
-        # providers/enmaas.yaml).
+        # providers/redhat-enmaas.yaml).
         if [ -z "${ENMAAS_ANTHROPIC_KEY:-}" ] ; then
-            echo "The enmaas provider has no ENMAAS_ANTHROPIC_KEY; on the host, update it with:" 1>&2
-            echo "  openshell profile update --file providers/enmaas.yaml enmaas" 1>&2
-            echo "  ENMAAS_ANTHROPIC_KEY=\$ENMAAS_KEY openshell provider update enmaas --credential ENMAAS_ANTHROPIC_KEY" 1>&2
+            echo "The enmaas provider has no ENMAAS_ANTHROPIC_KEY; on the host, recreate it with:" 1>&2
+            echo "  openshell provider delete enmaas" 1>&2
+            echo "  mbox provider create --redhat-enmaas enmaas" 1>&2
             echo "and recreate this sandbox. Starting a shell instead." 1>&2
             exec /bin/bash
         fi
