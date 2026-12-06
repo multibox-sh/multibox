@@ -2,6 +2,10 @@
 
 set -euo pipefail
 
+# The repository is cloned into, and .mbox-started kept in, the home
+# directory, wherever this is run from.
+cd "$HOME"
+
 # shellcheck disable=SC1091
 . "$HOME/.bashrc"
 
