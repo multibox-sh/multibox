@@ -6,6 +6,14 @@ set -euo pipefail
 # directory, wherever this is run from.
 cd "$HOME"
 
+# --no-resume starts a new agent session even if there was one before, e.g.
+# when the old one can't be continued. Other arguments go to the agent.
+RESUME=true
+if [ "${1:-}" = --no-resume ] ; then
+    RESUME=false
+    shift
+fi
+
 # shellcheck disable=SC1091
 . "$HOME/.bashrc"
 
@@ -33,6 +41,9 @@ else
             git checkout -b "$SBOX_TASK" origin/HEAD
         fi
     fi
+fi
+if ! $RESUME ; then
+    RESUMING=false
 fi
 
 # Wait until the inference server is reachable before starting the agent.
