@@ -34,6 +34,14 @@ impl AgentType {
         Self::ALL.into_iter().find(|t| t.as_str() == name)
     }
 
+    /// The feature that installs the agent.
+    pub fn feature(self) -> &'static str {
+        match self {
+            AgentType::ClaudeCode => "agent:claude-code",
+            AgentType::Codex => "agent:codex",
+        }
+    }
+
     fn display_name(self) -> &'static str {
         match self {
             AgentType::ClaudeCode => "Claude Code",
@@ -216,6 +224,7 @@ mod tests {
     fn types() {
         for ty in AgentType::ALL {
             assert_eq!(AgentType::parse(ty.as_str()), Some(ty));
+            crate::feature::validate(&[ty.feature()]).unwrap();
             // Every agent can use some provider.
             assert!(ProviderType::ALL.iter().any(|&p| ty.supports(p)));
         }

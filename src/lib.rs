@@ -43,13 +43,10 @@ pub fn main() -> i32 {
         Command::Agent(cmd) => (commands::agent(cmd), false),
         Command::Provider(cmd) => (commands::provider(cmd), false),
         Command::Sandbox(SandboxCommand::BuildImage {
-            client,
+            agent,
+            repo,
             features,
-            project,
-        }) => (
-            commands::build_image(project.as_deref(), client, features),
-            false,
-        ),
+        }) => (commands::build_image(agent, repo, features), false),
         Command::Sandbox(SandboxCommand::Create(args)) => {
             (commands::sandbox_create(args), args.kitty_shell_window)
         }

@@ -3,8 +3,9 @@
 An agent is a coding agent that runs in sandboxes, set up a particular way: its type
 (Claude Code or Codex), and the [inference provider](providers.md) it uses.
 
-Sandboxes don't use agents yet: `mbox sandbox create` still chooses one with `--claude`
-or `--codex`.
+A sandbox runs the agent given to [`mbox sandbox create -a`](sandboxes.md#sandbox-create), set
+up to use the agent's provider. Sandboxes keep what they were created with: changing an
+agent (by deleting it and creating it again) doesn't change existing sandboxes.
 
 ## Commands
 

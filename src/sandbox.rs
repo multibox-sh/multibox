@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::agent::AgentType;
 use crate::argv;
 use crate::config::Config;
 use crate::daemon::protocol::DAEMON_PORT;
@@ -18,7 +19,7 @@ use crate::image::{ENTRYPOINT, ensure_image};
 use crate::kitty::{Kitty, SHELL_VAR};
 use crate::openshell::{self, list_sandboxes};
 use crate::paths::Dirs;
-use crate::project::{Client, Spec};
+use crate::project::Spec;
 use crate::repo;
 use crate::vm::cloudinit::fedora_mirror;
 
@@ -70,8 +71,12 @@ pub fn create_argv(
     daemon: &DaemonAccess,
     attach: Attach,
 ) -> Result<Argv> {
-    let client = spec.client.ok_or_else(|| anyhow!("No client chosen"))?;
     let repo_url = spec.repo.as_ref().map_or("", |r| r.url.as_str());
+    let agent_type = spec.agent_type().map_or("", AgentType::as_str);
+    // The agent's inference provider, if it has one; the entrypoint sets the
+    // agent up for the provider's type.
+    let provider = spec.chosen_agent().and_then(|a| a.provider.as_ref());
+    let inference = provider.map_or("", |p| p.provider_type.as_str());
     let mut env: Vec<(&str, &str)> = vec![];
     if let Some(id) = id {
         env.extend([
@@ -83,7 +88,8 @@ pub fn create_argv(
     }
     let daemon_addr = format!("{}:{}", registry::SANDBOX_HOST, daemon.port);
     env.extend([
-        ("SBOX_CLIENT", client.as_str()),
+        ("SBOX_AGENT", agent_type),
+        ("SBOX_INFERENCE", inference),
         ("SBOX_REPO", repo_url),
         ("SBOX_TASK", spec.slug.as_str()),
         (registry::ADDR_ENV, daemon_addr.as_str()),
@@ -106,10 +112,8 @@ pub fn create_argv(
     if let Some(repo) = &spec.repo {
         args.extend(argv!["--provider", repo::provider_name(&repo.name)]);
     }
-    // Inference, for the agent: an EnMaas provider named enmaas (mbox
-    // provider create --redhat-enmaas enmaas).
-    if client != Client::Bare {
-        args.extend(argv!["--provider", "enmaas"]);
+    if let Some(p) = provider {
+        args.extend(argv!["--provider", &p.name]);
     }
     for (k, v) in env {
         args.extend(argv!["--env", format!("{k}={v}")]);
@@ -284,7 +288,6 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
 mod tests {
     use super::*;
     use crate::exec::display;
-    use crate::project::Client;
 
     #[test]
     fn create_command() {
@@ -292,7 +295,8 @@ mod tests {
             project: "linux-mcp-server".into(),
             repo: Some(crate::project::test_repo()),
             slug: "fix".into(),
-            client: Some(Client::Codex),
+            agent_name: "claude".into(),
+            agent: Some(crate::project::test_agent()),
             ..Spec::default()
         };
         let id = Identity {
@@ -306,7 +310,7 @@ mod tests {
         let args = create_argv(
             Path::new("openshell"),
             &spec,
-            "mbox-linux-mcp-server-codex",
+            "mbox-linux-mcp-server-claude-code",
             Path::new("/p/mcp-fix.yaml"),
             Some(&id),
             &daemon,
@@ -315,11 +319,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             display(&args),
-            "openshell sandbox create --from localhost/mbox-linux-mcp-server-codex \
+            "openshell sandbox create --from localhost/mbox-linux-mcp-server-claude-code \
              --policy /p/mcp-fix.yaml --provider github-linux-mcp-server --provider enmaas \
              --env 'GIT_AUTHOR_NAME=A B' --env GIT_AUTHOR_EMAIL=a@example.com \
              --env 'GIT_COMMITTER_NAME=A B' --env GIT_COMMITTER_EMAIL=a@example.com \
-             --env SBOX_CLIENT=codex \
+             --env SBOX_AGENT=claude-code --env SBOX_INFERENCE=redhat-enmaas \
              --env SBOX_REPO=https://github.com/rhel-lightspeed/linux-mcp-server.git \
              --env SBOX_TASK=fix --env MBOX_DAEMON_ADDR=host.openshell.internal:29348 \
              --env MBOX_DAEMON_TOKEN=secret --no-credential-warnings \
@@ -329,15 +333,15 @@ mod tests {
         // Without a repository: no GitHub provider, and nothing to clone.
         let bare = Spec {
             no_repo: true,
+            no_agent: true,
             slug: "inner".into(),
-            client: Some(Client::Bare),
             ..Spec::default()
         };
         let text = display(
             &create_argv(
                 Path::new("openshell"),
                 &bare,
-                "mbox-none-bare",
+                "mbox-none-none",
                 Path::new("/p/inner.yaml"),
                 None,
                 &daemon,
@@ -346,8 +350,12 @@ mod tests {
             .unwrap(),
         );
         assert!(!text.contains("github-"), "{text}");
-        // No inference for a bare sandbox, and no identity given.
+        // No agent, so no inference; and no identity given.
         assert!(!text.contains("enmaas"), "{text}");
+        assert!(
+            text.contains("--env SBOX_AGENT= --env SBOX_INFERENCE= "),
+            "{text}"
+        );
         assert!(!text.contains("GIT_AUTHOR"), "{text}");
         assert!(text.contains("--env SBOX_REPO= "), "{text}");
         assert!(text.contains("--name inner "), "{text}");
@@ -358,7 +366,7 @@ mod tests {
             &create_argv(
                 Path::new("openshell"),
                 &bare,
-                "mbox-none-bare",
+                "mbox-none-none",
                 Path::new("/p/inner.yaml"),
                 None,
                 &daemon,

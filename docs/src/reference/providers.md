@@ -5,8 +5,7 @@ key to use: an Anthropic API key, an OpenAI API key, or Red Hat EnMaas. The key 
 in OpenShell, which adds it to the agent's requests on their way out of the sandbox, so the
 key itself never enters the sandbox.
 
-Sandboxes currently use the EnMaas provider named `enmaas`, if their agent is Claude Code or
-Codex; create it with `mbox provider create --redhat-enmaas enmaas`.
+[Agents](agents.md) are created with the provider they use.
 
 ## Commands
 

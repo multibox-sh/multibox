@@ -9,13 +9,14 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 
+use crate::agent::AgentType;
 use crate::argv;
 use crate::config::{Config, Repo};
 use crate::exec::{command, find_exe};
 use crate::feature;
 use crate::openshell;
 use crate::paths::Dirs;
-use crate::project::{Client, MAX_NAME_LEN, is_valid_slug};
+use crate::project::{IMAGE_NONE, MAX_NAME_LEN, is_valid_slug};
 use crate::secret::read_secret;
 
 /// The OpenShell provider profile for repositories' tokens.
@@ -166,8 +167,9 @@ pub fn delete(dirs: &Dirs, name: &str) -> Result<()> {
     config.save()?;
     eprintln!("Deleted repository '{name}'");
     if let Ok(podman) = find_exe("podman") {
-        for client in Client::ALL {
-            let image = format!("mbox-{name}-{client}");
+        let agents = AgentType::ALL.map(AgentType::as_str);
+        for agent in agents.iter().chain([&IMAGE_NONE]) {
+            let image = format!("mbox-{name}-{agent}");
             let removed = command(&argv![&podman, "image", "rm", &image])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

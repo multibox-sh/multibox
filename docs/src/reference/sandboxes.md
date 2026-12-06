@@ -6,9 +6,8 @@ task in one [repository](repositories.md): the repository is cloned inside it, o
 new branch named after the task, and a coding agent is started there.
 
 The sandbox's image and policy are generated from its [features](repository-features.md),
-and it gets the repository's GitHub token and, if it has an agent, the [inference provider](providers.md)
-named `enmaas`. It can create [virtual machines](virtual-machines.md#vms-in-a-sandbox)
-of its own.
+and it gets the repository's GitHub token and its [agent's](agents.md) inference provider.
+It can create [virtual machines](virtual-machines.md#vms-in-a-sandbox) of its own.
 
 Once created, a sandbox is an ordinary OpenShell sandbox, and is otherwise managed with
 `openshell sandbox` commands.
@@ -22,45 +21,49 @@ Once created, a sandbox is an ordinary OpenShell sandbox, and is otherwise manag
 Create a new sandbox, and attach the terminal to its agent (or shell).
 
 ```
-mbox sandbox create [OPTIONS] [REPO/TASK]
+mbox sandbox create (-a <AGENT> | --no-agent) (-r <REPO> | --no-repo) [OPTIONS] <TASK>
 ```
 
 |                         |                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------- |
-| `[REPO/TASK]`           | Repository and task name, e.g. `linux-mcp-server/fix-the-bug` (or, with `--no-repo`, the sandbox's name) |
+| `[TASK]`                | The task, e.g. `fix-the-bug`: the branch, and the sandbox's name after the repository's prefix (with `--no-repo`, the sandbox's whole name) |
+| `-a, --agent <AGENT>`   | The [agent](agents.md) to run in the sandbox (see [`mbox agent list`](agents.md#agent-list))          |
+| `--no-agent`            | No agent, just a shell                                                                                |
+| `-r, --repo <REPO>`     | The [repository](repositories.md) to work on (see [`mbox repo list`](repositories.md#repo-list))      |
+| `--no-repo`             | No repository                                                                                         |
 | `-i, --interactive`     | Fill in the details in a form                                                                         |
-| `--claude`              | Run Claude Code in the sandbox                                                                        |
-| `--codex`               | Run Codex in the sandbox                                                                              |
-| `--bare`                | Just a shell                                                                                          |
 | `--feature <FEATURE>`   | Add a feature to the sandbox's image and policy (see [`mbox feature list`](repository-features.md#feature-list); repeatable) |
 | `--no-default-features` | Leave out the [default features](repository-features.md#available-features)                          |
-| `--no-repo`             | A sandbox without a repository; give just a name instead of `<repo>/<task>`                           |
 | `-d, --detach`          | Don't attach to the sandbox once it's created; connect later with `openshell sandbox connect <name>`  |
 
-Unless `-i` is given, one of `--claude`, `--codex` or `--bare` is required, along with
-`<repo>/<task>`. The form (`-i`) asks for the repository, task name and agent, starting from
-whatever was given on the command line.
+Unless `-i` is given, the task is required, and so are `-a <agent>` or `--no-agent`, and
+`-r <repo>` or `--no-repo`, so that a sandbox without an agent or a repository isn't created
+by mistake. The form (`-i`) asks for the repository, task name and agent, starting from
+whatever was given on the command line; it doesn't support `--no-repo`.
 
 Without `--detach`, a terminal is needed. Creating the sandbox's image can take some
 minutes the first time, or after its features change (see [Images](repository-features.md#images)).
 
 ### `sandbox build-image` {#sandbox-build-image}
 
-Build a repository's sandbox image if it's out of date, and print its name.
+Build a sandbox image if it's out of date, and print its name.
 `sandbox create` does this too; this is for doing it ahead of time.
 
 ```
-mbox sandbox build-image [OPTIONS] [PROJECT]
+mbox sandbox build-image (-a <AGENT> | --no-agent) (-r <REPO> | --no-repo) [OPTIONS]
 ```
 
 |                         |                                                                                      |
 | ----------------------- | ------------------------------------------------------------------------------------ |
-| `[PROJECT]`             | The repository, e.g. `linux-mcp-server` (without one, the image for `--no-repo` sandboxes) |
-| `--claude`              | The image for Claude Code                                                            |
-| `--codex`               | The image for Codex                                                                  |
-| `--bare`                | The image without an agent                                                           |
+| `-a, --agent <AGENT>`   | The image for this agent's type                                                      |
+| `--no-agent`            | The image without an agent                                                           |
+| `-r, --repo <REPO>`     | The image for this repository                                                        |
+| `--no-repo`             | The image for sandboxes without a repository                                        |
 | `--feature <FEATURE>`   | Add a feature (repeatable)                                                           |
 | `--no-default-features` | Leave out the default features                                                       |
+
+An image depends on the agent's type, not on the agent itself: all of a repository's
+Claude Code agents share an image.
 
 ### `select` {#select}
 
@@ -104,10 +107,15 @@ The agent runs without its own permission prompts: the sandbox is what restricts
 agent gets standing instructions describing the sandbox: how to work on the task branch,
 that the network is restricted, and how to use [VMs](virtual-machines.md#vms-in-a-sandbox).
 
+The agent is set up to use its [inference provider](providers.md), whose key OpenShell adds
+to the agent's requests: the key itself isn't in the sandbox.
+
 If the sandbox is restarted, the agent's previous conversation is continued.
 
 A sandbox created with `--no-repo` has no repository and no GitHub token, and starts in an
 empty directory.
+
+A sandbox created with `--no-agent` runs a shell instead of an agent.
 
 `openshell sandbox connect <name>` attaches to the agent, and
 `openshell sandbox exec -n <name> -- /bin/bash` runs a shell in the sandbox.

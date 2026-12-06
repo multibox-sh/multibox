@@ -1,7 +1,7 @@
 //! Features: what goes into a sandbox's image and network policy.
 //!
 //! A sandbox's features come from its repository's configuration, the
-//! defaults (unless `--no-default-features`), its agent (`agent:claude`,
+//! defaults (unless `--no-default-features`), its agent (`agent:claude-code`,
 //! `agent:codex`), and `--feature` options. Each feature can add packages
 //! to the image's one `dnf install`, Containerfile snippets (run as root,
 //! or as the sandbox user), and network policy entries, including VM
@@ -150,7 +150,7 @@ pub const FEATURES: &[Feature] = &[
         ..NONE
     },
     Feature {
-        name: "agent:claude",
+        name: "agent:claude-code",
         description: "Claude Code",
         // Claude Code explicitly doesn't support root installs.
         user: "RUN . /sandbox/.bashrc && curl -fsSL https://claude.ai/install.sh | bash\n",
@@ -550,14 +550,14 @@ mod tests {
 
     #[test]
     fn resolves_in_catalog_order() {
-        let fs = resolve(&["agent:claude", "tool:make", "tool:make", "tool:less"]).unwrap();
+        let fs = resolve(&["agent:claude-code", "tool:make", "tool:make", "tool:less"]).unwrap();
         let names: Vec<&str> = fs.iter().map(|f| f.name).collect();
-        assert_eq!(names, ["tool:less", "tool:make", "agent:claude"]);
+        assert_eq!(names, ["tool:less", "tool:make", "agent:claude-code"]);
     }
 
     #[test]
     fn containerfile_contents() {
-        let fs = resolve(&["tool:uv", "agent:claude", "agent:codex", "tool:tuicr"]).unwrap();
+        let fs = resolve(&["tool:uv", "agent:claude-code", "agent:codex", "tool:tuicr"]).unwrap();
         let text = containerfile(&fs, false);
         assert!(text.contains(" python3 "), "{text}");
         assert!(text.contains("gvisor-tap-vsock"));
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn instructions_contents() {
-        let fs = resolve(&["vm-egress:rhel", "agent:claude"]).unwrap();
+        let fs = resolve(&["vm-egress:rhel", "agent:claude-code"]).unwrap();
         let text = instructions(&fs, Some("mirror.example"));
         assert!(!text.contains("{{"), "{text}");
         assert!(text.contains(
@@ -595,7 +595,7 @@ mod tests {
 
     #[test]
     fn policy_contents() {
-        let fs = resolve(&["agent:claude", "vm-egress:rhel", "vm-egress:openshell"]).unwrap();
+        let fs = resolve(&["agent:claude-code", "vm-egress:rhel", "vm-egress:openshell"]).unwrap();
         let text = policy(&fs, Some("mirror.example"));
         assert!(text.contains("  claude_code:\n"));
         assert!(text.contains("host: cdn.redhat.com, port: 443, tls: skip"));

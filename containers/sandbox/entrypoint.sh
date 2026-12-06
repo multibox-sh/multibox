@@ -46,17 +46,42 @@ if ! $RESUME ; then
     RESUMING=false
 fi
 
-case "$SBOX_CLIENT" in
+# mbox only gives an agent an inference provider (of type $SBOX_INFERENCE)
+# that it supports, so this shouldn't happen.
+unsupported_inference() {
+    echo "$SBOX_AGENT doesn't support inference provider type '$SBOX_INFERENCE'; starting a shell" 1>&2
+    exec /bin/bash
+}
+
+case "$SBOX_AGENT" in
     codex)
+        # Codex takes the provider's endpoint and key variable from its
+        # configuration. The key variable holds a placeholder: OpenShell
+        # puts the real key into requests to the provider's endpoint.
         if ! [ -f "$HOME/.codex/config.toml" ] ; then
+            case "$SBOX_INFERENCE" in
+                redhat-enmaas)
+                    PROVIDER_NAME=EnMaaS
+                    BASE_URL=https://api.enmaas.devshift.net/v1
+                    KEY_VAR=ENMAAS_KEY
+                    ;;
+                openai-api-key)
+                    PROVIDER_NAME=OpenAI
+                    BASE_URL=https://api.openai.com/v1
+                    KEY_VAR=OPENAI_API_KEY
+                    ;;
+                *)
+                    unsupported_inference
+                    ;;
+            esac
             mkdir -p "$HOME/.codex"
             cat > "$HOME/.codex/config.toml" <<EOF
-model_provider = "enmaas"
+model_provider = "$SBOX_INFERENCE"
 
-[model_providers.enmaas]
-name = "EnMaaS"
-base_url = "https://api.enmaas.devshift.net/v1"
-env_key = "ENMAAS_KEY"
+[model_providers.$SBOX_INFERENCE]
+name = "$PROVIDER_NAME"
+base_url = "$BASE_URL"
+env_key = "$KEY_VAR"
 wire_api = "responses"
 EOF
         fi
@@ -67,22 +92,26 @@ EOF
         fi
         exec codex --dangerously-bypass-approvals-and-sandbox "${ARGS[@]}" "$@"
         ;;
-    claude)
-        # EnMaas's Anthropic API wants the key as x-api-key (ANTHROPIC_API_KEY),
-        # and OpenShell only puts a provider credential where the provider's
-        # profile says: ENMAAS_ANTHROPIC_KEY is the x-api-key one (see
-        # providers/redhat-enmaas.yaml).
-        if [ -z "${ENMAAS_ANTHROPIC_KEY:-}" ] ; then
-            echo "The enmaas provider has no ENMAAS_ANTHROPIC_KEY; on the host, recreate it with:" 1>&2
-            echo "  openshell provider delete enmaas" 1>&2
-            echo "  mbox provider create --redhat-enmaas enmaas" 1>&2
-            echo "and recreate this sandbox. Starting a shell instead." 1>&2
-            exec /bin/bash
-        fi
-        ANTHROPIC_BASE_URL="https://api.enmaas.devshift.net"
-        ANTHROPIC_API_KEY="$ENMAAS_ANTHROPIC_KEY"
-        CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
-        export ANTHROPIC_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
+    claude-code)
+        case "$SBOX_INFERENCE" in
+            redhat-enmaas)
+                # EnMaas's Anthropic API wants the key as x-api-key
+                # (ANTHROPIC_API_KEY), and OpenShell only puts a provider
+                # credential where the provider's profile says:
+                # ENMAAS_ANTHROPIC_KEY is the x-api-key one (see
+                # providers/redhat-enmaas.yaml).
+                ANTHROPIC_BASE_URL="https://api.enmaas.devshift.net"
+                ANTHROPIC_API_KEY="$ENMAAS_ANTHROPIC_KEY"
+                CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
+                export ANTHROPIC_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
+                ;;
+            anthropic-api-key)
+                # The provider sets ANTHROPIC_API_KEY, for the default endpoint.
+                ;;
+            *)
+                unsupported_inference
+                ;;
+        esac
         if $RESUMING ; then
             ARGS=(--continue)
         else
@@ -90,11 +119,11 @@ EOF
         fi
         claude --permission-mode auto "${ARGS[@]}" "$@"
         ;;
-    ""|bare)
+    "")
         exec /bin/bash "$@"
         ;;
     *)
-        echo "Unknown \$SBOX_CLIENT value: $SBOX_CLIENT" 1>&2
+        echo "Unknown \$SBOX_AGENT value: $SBOX_AGENT" 1>&2
         exit 1
         ;;
 esac

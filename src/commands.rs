@@ -2,23 +2,24 @@
 
 use std::collections::HashSet;
 use std::io::IsTerminal;
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::argv;
 use crate::cli::{
-    AgentCommand, ClientArgs, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs,
-    ProviderCommand, RepoCommand, SelectArgs, VmCommand, VmimageCommand,
+    AgentArgs, AgentCommand, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs,
+    ProviderCommand, RepoArgs, RepoCommand, SelectArgs, VmCommand, VmimageCommand,
 };
 use crate::config::Config;
 use crate::daemon::{self, client, protocol};
-use crate::exec::find_exe;
+use crate::exec::{Argv, find_exe};
 use crate::feature;
 use crate::image::ensure_image;
 use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
 use crate::openshell::{self, list_sandboxes};
 use crate::paths::Dirs;
-use crate::project::{Client, Spec, parse_target};
+use crate::project::Spec;
 use crate::sandbox::{Attach, create_sandbox, existing_names};
 use crate::tui::{self, select::MenuAction};
 use crate::vm::cloudinit::fedora_mirror;
@@ -76,16 +77,22 @@ fn open_sandbox(kitty: &Kitty, openshell: &std::path::Path, name: &str) -> Resul
 /// window itself once the sandbox is ready.
 fn launch_create_window(kitty: &Kitty, spec: &Spec) -> Result<()> {
     let exe = std::env::current_exe().context("Can't find the mbox executable")?;
-    let client = spec.client.ok_or_else(|| anyhow!("No client chosen"))?;
-    let mut cmd = argv![
-        exe,
-        "sandbox",
-        "create",
-        "--kitty-shell-window",
-        format!("--{client}"),
-    ];
+    let window_id = kitty.launch_os_window(CONNECT_VAR, &spec.name(), &create_argv(exe, spec))?;
+    kitty.set_layouts(&format!("window_id:{window_id}"))
+}
+
+/// `mbox sandbox create` for `spec`, adding a shell window when ready.
+fn create_argv(exe: PathBuf, spec: &Spec) -> Argv {
+    let mut cmd = argv![exe, "sandbox", "create", "--kitty-shell-window"];
+    if spec.no_agent {
+        cmd.push("--no-agent".into());
+    } else {
+        cmd.extend(argv!["-a", &spec.agent_name]);
+    }
     if spec.no_repo {
         cmd.push("--no-repo".into());
+    } else {
+        cmd.extend(argv!["-r", &spec.project]);
     }
     for f in &spec.features {
         cmd.extend(argv!["--feature", f]);
@@ -93,9 +100,8 @@ fn launch_create_window(kitty: &Kitty, spec: &Spec) -> Result<()> {
     if spec.no_default_features {
         cmd.push("--no-default-features".into());
     }
-    cmd.push(spec.target().into());
-    let window_id = kitty.launch_os_window(CONNECT_VAR, &spec.name(), &cmd)?;
-    kitty.set_layouts(&format!("window_id:{window_id}"))
+    cmd.extend(argv!["--", &spec.slug]);
+    cmd
 }
 
 pub fn repo(cmd: &RepoCommand) -> Result<i32> {
@@ -157,24 +163,51 @@ pub fn provider(cmd: &ProviderCommand) -> Result<i32> {
     Ok(0)
 }
 
-/// `mbox sandbox build-image`
-pub fn build_image(
-    project: Option<&str>,
-    client: &ClientArgs,
+/// The spec given by the options of `sandbox create` or `build-image`
+/// (`-a` or `--no-agent` and `-r` or `--no-repo` are required unless
+/// `interactive`).
+fn spec_from_args(
+    config: &Config,
+    agent: &AgentArgs,
+    repo: &RepoArgs,
     features: &FeatureArgs,
-) -> Result<i32> {
+    interactive: bool,
+) -> Result<Spec> {
+    if !interactive {
+        let mut missing = vec![];
+        if agent.agent.is_none() && !agent.no_agent {
+            missing.push("-a <agent> or --no-agent");
+        }
+        if repo.repo.is_none() && !repo.no_repo {
+            missing.push("-r <repo> or --no-repo");
+        }
+        if !missing.is_empty() {
+            bail!("Give {}", missing.join(", and "));
+        }
+    }
+    // Say what's wrong with an agent that can't be used.
+    if let Some(name) = &agent.agent {
+        crate::agent::resolve(config, name)?;
+    }
     let mut spec = Spec {
-        project: project.unwrap_or_default().into(),
-        no_repo: project.is_none(),
-        client: Some(client.client().unwrap_or(Client::Bare)),
+        project: repo.repo.clone().unwrap_or_default(),
+        no_repo: repo.no_repo,
+        agent_name: agent.agent.clone().unwrap_or_default(),
+        no_agent: agent.no_agent,
         features: features.features.clone(),
         no_default_features: features.no_default_features,
         ..Spec::default()
     };
+    spec.resolve(&config.repos(), &crate::agent::usable(config));
+    Ok(spec)
+}
+
+/// `mbox sandbox build-image`
+pub fn build_image(agent: &AgentArgs, repo: &RepoArgs, features: &FeatureArgs) -> Result<i32> {
     let dirs = Dirs::from_env()?;
     let config = Config::load(&dirs)?;
-    spec.resolve(&config.repos());
-    if let Some(project) = project
+    let spec = spec_from_args(&config, agent, repo, features, false)?;
+    if let Some(project) = &repo.repo
         && spec.repo.is_none()
     {
         bail!("Unknown repository '{project}' (see 'mbox repo list')");
@@ -188,43 +221,31 @@ pub fn build_image(
 }
 
 pub fn sandbox_create(args: &CreateArgs) -> Result<i32> {
-    let mut spec = Spec {
-        client: args.client.client(),
-        no_repo: args.no_repo,
-        features: args.features.features.clone(),
-        no_default_features: args.features.no_default_features,
-        ..Spec::default()
-    };
-    if let Some(target) = &args.target {
-        if args.no_repo {
-            if target.contains('/') {
-                bail!("With --no-repo, give just a name for the sandbox, not <repo>/<task>");
-            }
-            spec.slug = target.clone();
-        } else {
-            (spec.project, spec.slug) = parse_target(target)?;
-        }
-    }
-    let repos = Config::load(&Dirs::from_env()?)?.repos();
-    spec.resolve(&repos);
+    let config = Config::load(&Dirs::from_env()?)?;
+    let mut spec = spec_from_args(
+        &config,
+        &args.agent,
+        &args.repo,
+        &args.features,
+        args.interactive,
+    )?;
+    spec.slug = args.task.clone().unwrap_or_default();
 
     if args.interactive {
-        if args.no_repo {
+        if args.repo.no_repo {
             bail!("--interactive doesn't support --no-repo");
         }
         if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
             bail!("--interactive needs a terminal");
         }
         let existing = existing_names(&find_exe("openshell")?)?;
-        match tui::with_terminal(|t| tui::form::run(t, spec, existing, repos))? {
+        let (repos, agents) = (config.repos(), crate::agent::usable(&config));
+        match tui::with_terminal(|t| tui::form::run(t, spec, existing, repos, agents))? {
             Some(s) => spec = s,
             None => return Ok(0),
         }
-    } else if args.target.is_none() || spec.client.is_none() {
-        bail!(
-            "Specify --claude, --codex or --bare and <repo>/<task> (or --no-repo and a name; \
-             or use -i)"
-        );
+    } else if args.task.is_none() {
+        bail!("Give the task (or use -i)");
     }
 
     let attach = if args.detach {
@@ -337,4 +358,102 @@ pub fn config(cmd: &ConfigCommand) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec::display;
+    use crate::paths::test_dirs;
+    use crate::project::{test_agent, test_repo};
+
+    #[test]
+    fn create_window_command() {
+        let spec = Spec {
+            project: "linux-mcp-server".into(),
+            repo: Some(test_repo()),
+            slug: "fix".into(),
+            agent_name: "claude".into(),
+            agent: Some(test_agent()),
+            features: vec!["tool:rust".into()],
+            ..Spec::default()
+        };
+        assert_eq!(
+            display(&create_argv("mbox".into(), &spec)),
+            "mbox sandbox create --kitty-shell-window -a claude -r linux-mcp-server \
+             --feature tool:rust -- fix"
+        );
+        let bare = Spec {
+            no_repo: true,
+            no_agent: true,
+            no_default_features: true,
+            slug: "t".into(),
+            ..Spec::default()
+        };
+        assert_eq!(
+            display(&create_argv("mbox".into(), &bare)),
+            "mbox sandbox create --kitty-shell-window --no-agent --no-repo \
+             --no-default-features -- t"
+        );
+    }
+
+    #[test]
+    fn specs_from_args() {
+        let (_tmp, dirs) = test_dirs();
+        let mut config = Config::load(&dirs).unwrap();
+        config.set_provider("enmaas", "redhat-enmaas");
+        config.set_repo(&test_repo());
+        config.set_agent(&crate::config::AgentConfig {
+            name: "claude".into(),
+            agent_type: "claude-code".into(),
+            provider: Some("enmaas".into()),
+        });
+        let agent = |a: Option<&str>| AgentArgs {
+            agent: a.map(str::to_string),
+            no_agent: a.is_none(),
+        };
+        let repo = |r: Option<&str>| RepoArgs {
+            repo: r.map(str::to_string),
+            no_repo: r.is_none(),
+        };
+        let features = FeatureArgs {
+            features: vec![],
+            no_default_features: false,
+        };
+        let spec = spec_from_args(
+            &config,
+            &agent(Some("claude")),
+            &repo(Some("linux-mcp-server")),
+            &features,
+            false,
+        )
+        .unwrap();
+        assert_eq!(spec.agent, Some(test_agent()));
+        assert_eq!(spec.repo, Some(test_repo()));
+        assert!(spec_from_args(&config, &agent(None), &repo(None), &features, false).is_ok());
+
+        // Each choice is required, unless the form is to fill it in.
+        let neither = AgentArgs {
+            agent: None,
+            no_agent: false,
+        };
+        let err = spec_from_args(&config, &neither, &repo(None), &features, false).unwrap_err();
+        assert_eq!(err.to_string(), "Give -a <agent> or --no-agent");
+        assert!(spec_from_args(&config, &neither, &repo(None), &features, true).is_ok());
+
+        // An agent that can't be used is explained.
+        config.remove_provider("enmaas");
+        let err = spec_from_args(
+            &config,
+            &agent(Some("claude")),
+            &repo(None),
+            &features,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("No provider 'enmaas'"),
+            "{err:#}"
+        );
+    }
 }

@@ -6,7 +6,6 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::agent::AgentType;
 use crate::daemon::protocol::{VmOptions, parse_size_mib};
-use crate::project::Client;
 use crate::provider::ProviderType;
 
 #[derive(Debug, Parser)]
@@ -218,16 +217,14 @@ pub struct SelectArgs {
 pub enum SandboxCommand {
     /// Create a new sandbox
     Create(CreateArgs),
-    /// Build a project's sandbox image if it's out of date ('create' does
-    /// this too)
+    /// Build a sandbox image if it's out of date ('create' does this too)
     BuildImage {
         #[command(flatten)]
-        client: ClientArgs,
+        agent: AgentArgs,
+        #[command(flatten)]
+        repo: RepoArgs,
         #[command(flatten)]
         features: FeatureArgs,
-        /// The repository, e.g. linux-mcp-server (without one, the image for
-        /// --no-repo sandboxes)
-        project: Option<String>,
     },
 }
 
@@ -238,19 +235,17 @@ pub struct CreateArgs {
     pub interactive: bool,
 
     #[command(flatten)]
-    pub client: ClientArgs,
+    pub agent: AgentArgs,
+
+    #[command(flatten)]
+    pub repo: RepoArgs,
 
     #[command(flatten)]
     pub features: FeatureArgs,
 
-    /// A sandbox without a repository; give just a name instead of
-    /// <repo>/<task>
-    #[arg(long)]
-    pub no_repo: bool,
-
-    /// Repository and task/branch name (or, with --no-repo, the sandbox's name)
-    #[arg(value_name = "REPO/TASK")]
-    pub target: Option<String>,
+    /// The task: the branch, and the sandbox's name after the repository's
+    /// prefix (with --no-repo, the sandbox's whole name)
+    pub task: Option<String>,
 
     /// Don't attach to the sandbox once it's created (without this, a
     /// terminal is needed); connect later with 'openshell sandbox connect'
@@ -260,6 +255,28 @@ pub struct CreateArgs {
     /// Internal: add a shell window to the current kitty tab once ready
     #[arg(long, hide = true, conflicts_with = "detach")]
     pub kitty_shell_window: bool,
+}
+
+/// The sandbox's agent: one of these is required.
+#[derive(Debug, Args)]
+pub struct AgentArgs {
+    /// The agent to run in the sandbox (see 'mbox agent list')
+    #[arg(short, long, value_name = "AGENT")]
+    pub agent: Option<String>,
+    /// No agent, just a shell
+    #[arg(long, conflicts_with = "agent")]
+    pub no_agent: bool,
+}
+
+/// The sandbox's repository: one of these is required.
+#[derive(Debug, Args)]
+pub struct RepoArgs {
+    /// The repository to work on (see 'mbox repo list')
+    #[arg(short, long, value_name = "REPO")]
+    pub repo: Option<String>,
+    /// No repository
+    #[arg(long, conflicts_with = "repo")]
+    pub no_repo: bool,
 }
 
 #[derive(Debug, Args)]
@@ -401,31 +418,6 @@ pub enum FeatureCommand {
     List,
 }
 
-#[derive(Debug, Args)]
-#[group(multiple = false)]
-pub struct ClientArgs {
-    /// Run claude in the sandbox
-    #[arg(long)]
-    pub claude: bool,
-    /// Run codex in the sandbox
-    #[arg(long)]
-    pub codex: bool,
-    /// Just a shell
-    #[arg(long)]
-    pub bare: bool,
-}
-
-impl ClientArgs {
-    pub fn client(&self) -> Option<Client> {
-        match (self.claude, self.codex, self.bare) {
-            (true, _, _) => Some(Client::Claude),
-            (_, true, _) => Some(Client::Codex),
-            (_, _, true) => Some(Client::Bare),
-            _ => None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,13 +430,27 @@ mod tests {
 
     #[test]
     fn parse_create() {
-        let cli = Cli::try_parse_from(["mbox", "sandbox", "create", "--codex", "p/t"]).unwrap();
+        let cli = Cli::try_parse_from(["mbox", "sandbox", "create", "-a", "codex", "-r", "p", "t"])
+            .unwrap();
         let Command::Sandbox(SandboxCommand::Create(args)) = cli.command else {
             panic!()
         };
-        assert_eq!(args.client.client(), Some(Client::Codex));
-        assert_eq!(args.target.as_deref(), Some("p/t"));
-        assert!(Cli::try_parse_from(["mbox", "sandbox", "create", "--codex", "--bare"]).is_err());
+        assert_eq!(args.agent.agent.as_deref(), Some("codex"));
+        assert_eq!(args.repo.repo.as_deref(), Some("p"));
+        assert_eq!(args.task.as_deref(), Some("t"));
+        let cli =
+            Cli::try_parse_from(["mbox", "sandbox", "create", "--no-agent", "--no-repo", "t"])
+                .unwrap();
+        let Command::Sandbox(SandboxCommand::Create(args)) = cli.command else {
+            panic!()
+        };
+        assert!(args.agent.no_agent && args.repo.no_repo);
+        let conflicting = |a: &[&str]| {
+            let argv = [&["mbox", "sandbox", "create"], a, &["t"]].concat();
+            Cli::try_parse_from(argv).is_err()
+        };
+        assert!(conflicting(&["-a", "codex", "--no-agent"]));
+        assert!(conflicting(&["-r", "p", "--no-repo"]));
         assert!(Cli::try_parse_from(["mbox", "select"]).is_err());
     }
 
