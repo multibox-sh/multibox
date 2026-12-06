@@ -7,8 +7,8 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::argv;
 use crate::cli::{
-    ClientArgs, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs, ProviderCommand,
-    RepoCommand, SelectArgs, VmCommand, VmimageCommand,
+    AgentCommand, ClientArgs, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs,
+    ProviderCommand, RepoCommand, SelectArgs, VmCommand, VmimageCommand,
 };
 use crate::config::Config;
 use crate::daemon::{self, client, protocol};
@@ -121,6 +121,20 @@ pub fn repo(cmd: &RepoCommand) -> Result<i32> {
         }
         RepoCommand::SetCredentials { name } => crate::repo::set_credentials(name)?,
         RepoCommand::Delete { name } => crate::repo::delete(&dirs, name)?,
+    }
+    Ok(0)
+}
+
+pub fn agent(cmd: &AgentCommand) -> Result<i32> {
+    let dirs = Dirs::from_env()?;
+    match cmd {
+        AgentCommand::Create {
+            agent_type,
+            provider,
+            name,
+        } => crate::agent::create(&dirs, name, agent_type.agent_type(), provider.as_deref())?,
+        AgentCommand::List => crate::agent::list(&dirs)?,
+        AgentCommand::Delete { name } => crate::agent::delete(&dirs, name)?,
     }
     Ok(0)
 }

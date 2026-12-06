@@ -83,6 +83,9 @@ See [Limits](virtual-machines.md#sandbox-vm-limits).
 `[repos.<name>]`
 : Repositories, managed with [`mbox repo`](repositories.md).
 
+`[agents.<name>]`
+: Agents, managed with [`mbox agent`](agents.md).
+
 `[providers.<name>]`
 : Inference providers, managed with [`mbox provider`](providers.md).
 

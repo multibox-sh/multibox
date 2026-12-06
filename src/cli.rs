@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::agent::AgentType;
 use crate::daemon::protocol::{VmOptions, parse_size_mib};
 use crate::project::Client;
 use crate::provider::ProviderType;
@@ -42,6 +43,9 @@ pub enum Command {
     /// Manage the repositories sandboxes are created for
     #[command(subcommand)]
     Repo(RepoCommand),
+    /// Manage the agents that run in sandboxes
+    #[command(subcommand)]
+    Agent(AgentCommand),
     /// Manage the inference providers agents use
     #[command(subcommand)]
     Provider(ProviderCommand),
@@ -302,6 +306,46 @@ pub enum RepoCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// Create an agent
+    Create {
+        #[command(flatten)]
+        agent_type: AgentTypeArgs,
+        /// The inference provider it uses (see 'mbox provider list')
+        #[arg(long)]
+        provider: Option<String>,
+        /// Name for the agent, e.g. claude
+        name: String,
+    },
+    /// List agents
+    List,
+    /// Delete an agent
+    Delete { name: String },
+}
+
+/// The type of an agent.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct AgentTypeArgs {
+    /// Claude Code
+    #[arg(long)]
+    pub claude_code: bool,
+    /// Codex
+    #[arg(long)]
+    pub codex: bool,
+}
+
+impl AgentTypeArgs {
+    pub fn agent_type(&self) -> AgentType {
+        if self.claude_code {
+            AgentType::ClaudeCode
+        } else {
+            AgentType::Codex
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ProviderCommand {
     /// Create an inference provider, storing its API key in OpenShell
     Create {
@@ -472,6 +516,36 @@ mod tests {
                 "p"
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn parse_agent_create() {
+        let cli = Cli::try_parse_from([
+            "mbox",
+            "agent",
+            "create",
+            "--claude-code",
+            "--provider",
+            "anthropic",
+            "claude",
+        ])
+        .unwrap();
+        let Command::Agent(AgentCommand::Create {
+            agent_type,
+            provider,
+            name,
+        }) = cli.command
+        else {
+            panic!()
+        };
+        assert_eq!(agent_type.agent_type(), AgentType::ClaudeCode);
+        assert_eq!(provider.as_deref(), Some("anthropic"));
+        assert_eq!(name, "claude");
+        assert!(Cli::try_parse_from(["mbox", "agent", "create", "a"]).is_err());
+        assert!(
+            Cli::try_parse_from(["mbox", "agent", "create", "--codex", "--claude-code", "a"])
+                .is_err()
         );
     }
 }

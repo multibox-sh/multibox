@@ -1,5 +1,6 @@
 //! MultiBox: utilities for maintaining developer environments.
 
+pub mod agent;
 pub mod cli;
 pub mod commands;
 pub mod config;
@@ -39,6 +40,7 @@ pub fn main() -> i32 {
             (Ok(0), false)
         }
         Command::Repo(cmd) => (commands::repo(cmd), false),
+        Command::Agent(cmd) => (commands::agent(cmd), false),
         Command::Provider(cmd) => (commands::provider(cmd), false),
         Command::Sandbox(SandboxCommand::BuildImage {
             client,

@@ -307,6 +307,58 @@ impl Config {
     }
 }
 
+/// An agent (`[agents.<name>]`), as configured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentConfig {
+    pub name: String,
+    /// The agent type, e.g. `claude-code` (see [`crate::agent`]).
+    pub agent_type: String,
+    /// The inference provider it uses, if any.
+    pub provider: Option<String>,
+}
+
+impl Config {
+    /// The names of the agents, in the order they're configured.
+    pub fn agent_names(&self) -> Vec<String> {
+        self.entry_names("agents")
+    }
+
+    pub fn agent(&self, name: &str) -> Option<AgentConfig> {
+        self.item(&["agents".into(), name.into()])?
+            .as_table_like()?;
+        Some(AgentConfig {
+            name: name.into(),
+            agent_type: self.get_path(&["agents", name, "type"]).unwrap_or_default(),
+            provider: self
+                .get_path(&["agents", name, "provider"])
+                .filter(|p| !p.is_empty()),
+        })
+    }
+
+    /// All agents, in the order they're configured.
+    pub fn agents(&self) -> Vec<AgentConfig> {
+        self.agent_names()
+            .iter()
+            .filter_map(|n| self.agent(n))
+            .collect()
+    }
+
+    /// Add or replace an agent.
+    pub fn set_agent(&mut self, agent: &AgentConfig) {
+        let table = self.entry_mut("agents", &agent.name);
+        table.insert("type", toml_edit::value(&agent.agent_type));
+        match &agent.provider {
+            Some(p) => table.insert("provider", toml_edit::value(p)),
+            None => table.remove("provider"),
+        };
+    }
+
+    /// Remove an agent; returns false if it didn't exist.
+    pub fn remove_agent(&mut self, name: &str) -> bool {
+        self.remove_entry("agents", name)
+    }
+}
+
 fn remove_path(table: &mut dyn TableLike, path: &[String]) -> bool {
     let (first, rest) = path.split_first().unwrap();
     if rest.is_empty() {
@@ -471,5 +523,40 @@ mod tests {
         assert!(!c.remove_provider("anthropic"));
         assert!(c.remove_provider("enmaas"));
         assert_eq!(c.doc.to_string(), "[rhel]\norg_id = \"1\"\n");
+    }
+
+    #[test]
+    fn agents() {
+        let mut c = config("");
+        let claude = AgentConfig {
+            name: "claude".into(),
+            agent_type: "claude-code".into(),
+            provider: Some("anthropic".into()),
+        };
+        c.set_agent(&claude);
+        c.set_agent(&AgentConfig {
+            name: "codex".into(),
+            agent_type: "codex".into(),
+            provider: None,
+        });
+        assert_eq!(c.agent_names(), ["claude", "codex"]);
+        assert_eq!(c.agent("claude"), Some(claude.clone()));
+        assert_eq!(c.agent("codex").unwrap().provider, None);
+        assert_eq!(c.agents().len(), 2);
+        assert!(
+            c.doc
+                .to_string()
+                .contains("[agents.claude]\ntype = \"claude-code\"\nprovider = \"anthropic\"\n")
+        );
+        // Replacing an agent can drop its provider.
+        c.set_agent(&AgentConfig {
+            provider: None,
+            ..claude
+        });
+        assert_eq!(c.agent("claude").unwrap().provider, None);
+        assert!(c.remove_agent("claude"));
+        assert!(c.remove_agent("codex"));
+        assert!(!c.remove_agent("codex"));
+        assert_eq!(c.doc.to_string(), "");
     }
 }

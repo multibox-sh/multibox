@@ -105,8 +105,8 @@ fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// A provider's type, from the configuration.
-fn configured_type(config: &Config, name: &str) -> Result<ProviderType> {
+/// The type of provider `name`, from the configuration.
+pub fn configured_type(config: &Config, name: &str) -> Result<ProviderType> {
     let value = config
         .provider_type(name)
         .with_context(|| format!("No provider '{name}' (see 'mbox provider list')"))?;
