@@ -117,6 +117,16 @@ they still boot in about 15 s.
 The bare image is minimal (no `pkill`, for one). `openshell sandbox
 delete t1` deletes the sandbox, and its VMs within a minute.
 
+Inner sandboxes get credential placeholders too, from the inner OpenShell's
+providers, and the outer proxy refuses requests containing them just the
+same: don't print them (see "Don't print credentials" in your
+instructions). To check which variables an inner sandbox got, look at the
+names only:
+
+```sh
+ssh dev.mbox.test 'openshell sandbox exec t1 -- bash -lc "env | cut -d= -f1"'
+```
+
 The inner multibox's sandboxes and VMs can only reach what the dev VM can,
 so anything they need has to be allowed at both levels (the Fedora mirror
 is, for inner Fedora VMs).
