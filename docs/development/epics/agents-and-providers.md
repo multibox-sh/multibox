@@ -175,6 +175,8 @@ Not yet verified (to check in the step that needs it):
 
 ### Step 1 - Inference providers
 
+_Filed as PR #44_
+
 First, a commit dropping `wait_for_inference` from the entrypoint (Q8).
 
 `mbox provider create|list|set-credentials|delete`, `[providers.<name>]`
