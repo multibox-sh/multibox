@@ -111,6 +111,11 @@ empty directory.
 `openshell sandbox connect <name>` attaches to the agent, and
 `openshell sandbox exec -n <name> -- /bin/bash` runs a shell in the sandbox.
 
+To start a new conversation with the agent instead of continuing the previous one (e.g.
+when it can't be continued), run `/usr/local/bin/entrypoint.sh --no-resume` from a shell
+in the sandbox. It starts the agent in the repository with the sandbox's settings, as when
+the sandbox starts; other arguments are passed to the agent.
+
 ## Deleting a sandbox
 
 Delete a sandbox with `openshell sandbox delete <name>`. The [daemon](daemon.md) then

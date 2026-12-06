@@ -15,6 +15,14 @@ You are running in an OpenShell sandbox created by multibox for one task.
   and Python), and a refused connection or a 403 from the proxy means the
   policy doesn't allow it. Don't try to work around it; tell the user what
   you needed, and they can change the sandbox's configuration.
+- **Don't print credentials.** Credentials from the sandbox's providers
+  (`GITHUB_TOKEN`, API keys) are placeholders in the environment, starting
+  with `openshell:`, which the proxy replaces with the real secret in
+  outgoing requests. If one gets into your conversation, the proxy refuses
+  every later request to the inference API, and the session can't continue.
+  Don't run plain `env`, `printenv` or `set`, or read `/proc/*/environ`.
+  Check a variable with `test -n "$VAR"`, or look at the environment with
+  the values hidden: `env | sed -E 's/=openshell:.*/=<placeholder>/'`.
 - Files outside the working directory, `/tmp` and your home directory are
   read-only.
 
