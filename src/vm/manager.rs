@@ -996,7 +996,7 @@ mod tests {
             fs::create_dir_all(dirs.vm(&r.slug)).unwrap();
             write_record(&dirs, &r).unwrap();
         }
-        let token = registry::register(&dirs, "mcp-gone", None).unwrap();
+        let token = registry::register(&dirs, "mcp-gone", registry::Uses::default()).unwrap();
         let mgr = Manager::new(dirs.clone());
         assert!(mgr.has_sandbox_state().unwrap());
         let live = [openshell::Sandbox {

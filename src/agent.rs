@@ -6,6 +6,7 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 
 use crate::config::{AgentConfig, Config};
+use crate::daemon::registry;
 use crate::paths::Dirs;
 use crate::project::is_valid_slug;
 use crate::provider::{self, ProviderType};
@@ -196,12 +197,15 @@ pub fn list(dirs: &Dirs) -> Result<()> {
     Ok(())
 }
 
-/// `mbox agent delete`
+/// `mbox agent delete`, refused while a sandbox uses the agent.
 pub fn delete(dirs: &Dirs, name: &str) -> Result<()> {
     let mut config = Config::load(dirs)?;
-    if !config.remove_agent(name) {
+    if config.agent(name).is_none() {
         bail!("No agent '{name}'");
     }
+    let sandboxes = registry::sandboxes_using(dirs, |u| u.agent.as_deref() == Some(name))?;
+    provider::refuse_if_used(&format!("Agent '{name}'"), &[], &sandboxes)?;
+    config.remove_agent(name);
     config.save()?;
     eprintln!("Deleted agent '{name}'");
     Ok(())
@@ -261,6 +265,13 @@ mod tests {
             }
         );
         assert!(resolve(&config, "nope").is_err());
+
+        // A provider an agent uses isn't deleted.
+        let err = provider::delete(&dirs, "enmaas").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Provider 'enmaas' is used by agent codex; delete it first"
+        );
 
         delete(&dirs, "codex").unwrap();
         assert!(delete(&dirs, "codex").is_err());

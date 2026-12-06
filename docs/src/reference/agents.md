@@ -4,8 +4,8 @@ An agent is a coding agent that runs in sandboxes, set up a particular way: its 
 (Claude Code or Codex), and the [inference provider](providers.md) it uses.
 
 A sandbox runs the agent given to [`mbox sandbox create -a`](sandboxes.md#sandbox-create), set
-up to use the agent's provider. Sandboxes keep what they were created with: changing an
-agent (by deleting it and creating it again) doesn't change existing sandboxes.
+up to use the agent's provider. While the sandbox exists, neither the agent nor its provider
+can be deleted.
 
 ## Commands
 
@@ -48,6 +48,9 @@ mbox agent delete <NAME>
 |          |            |
 | -------- | ---------- |
 | `<NAME>` | Agent name |
+
+An agent that a sandbox was created with can't be deleted until the sandbox is deleted
+(with `openshell sandbox delete <name>`).
 
 </div>
 

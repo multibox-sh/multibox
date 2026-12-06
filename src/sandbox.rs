@@ -241,13 +241,17 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
         Some(git_identity()?)
     };
     // The registry is on disk, so the daemon needn't be running for this.
+    let agent = spec.chosen_agent();
+    let uses = registry::Uses {
+        repo: spec.repo.as_ref().map(|r| r.name.clone()),
+        agent: agent.map(|a| a.name.clone()),
+        provider: agent
+            .and_then(|a| a.provider.as_ref())
+            .map(|p| p.name.clone()),
+    };
     let daemon = DaemonAccess {
         port: DAEMON_PORT,
-        token: registry::register(
-            &dirs,
-            &spec.name(),
-            spec.repo.as_ref().map(|r| r.name.as_str()),
-        )?,
+        token: registry::register(&dirs, &spec.name(), uses)?,
     };
     let args = create_argv(
         &openshell,

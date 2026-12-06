@@ -70,6 +70,9 @@ mbox provider delete <NAME>
 
 The provider's OpenShell provider, which holds its key, is deleted too.
 
+A provider can't be deleted while an agent uses it, or while a sandbox created with an agent
+that uses it exists.
+
 </div>
 
 ## Types

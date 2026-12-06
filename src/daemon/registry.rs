@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::argv;
 use crate::exec::{find_exe, run};
+use crate::openshell::list_sandboxes;
 use crate::paths::{Dirs, now, read_json, write_json};
 
 /// Environment variable with the daemon's address, for clients in a sandbox.
@@ -37,9 +38,22 @@ pub struct Registration {
     /// The sandbox's OpenShell id, once it has been looked up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_id: Option<String>,
+    #[serde(flatten)]
+    pub uses: Uses,
+}
+
+/// What a sandbox was created with, from the configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Uses {
     /// The repository the sandbox is for (for its quota overrides).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// Its agent, and the agent's inference provider (so that they aren't
+    /// deleted while the sandbox exists).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 /// An authenticated sandbox: its name and OpenShell id.
@@ -71,7 +85,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Register sandbox `name` (replacing any earlier registration of the
 /// name) and return its new token.
-pub fn register(dirs: &Dirs, name: &str, repo: Option<&str>) -> Result<String> {
+pub fn register(dirs: &Dirs, name: &str, uses: Uses) -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| anyhow!("Can't get random bytes: {e}"))?;
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -82,7 +96,7 @@ pub fn register(dirs: &Dirs, name: &str, repo: Option<&str>) -> Result<String> {
             token_sha256: hash(&token),
             created: now(),
             sandbox_id: None,
-            repo: repo.map(str::to_string),
+            uses,
         },
     )?;
     Ok(token)
@@ -93,7 +107,36 @@ pub fn repo_of(dirs: &Dirs, name: &str) -> Option<String> {
     read_json::<Registration>(&path(dirs, name))
         .ok()
         .flatten()
-        .and_then(|r| r.repo)
+        .and_then(|r| r.uses.repo)
+}
+
+/// The names of the sandboxes that exist in OpenShell and whose
+/// registrations match `filter`, sorted.
+pub fn sandboxes_using(dirs: &Dirs, filter: impl Fn(&Uses) -> bool) -> Result<Vec<String>> {
+    let regs: Vec<Registration> = all(dirs)?.into_iter().filter(|r| filter(&r.uses)).collect();
+    if regs.is_empty() {
+        return Ok(vec![]);
+    }
+    let existing = list_sandboxes(&find_exe("openshell")?)?;
+    Ok(existing_names(
+        regs,
+        existing.iter().map(|s| s.name.as_str()),
+    ))
+}
+
+/// The names of `regs` that are among `existing` names, sorted.
+fn existing_names<'a>(
+    regs: Vec<Registration>,
+    existing: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    let existing: HashSet<&str> = existing.collect();
+    let mut names: Vec<String> = regs
+        .into_iter()
+        .map(|r| r.name)
+        .filter(|n| existing.contains(n.as_str()))
+        .collect();
+    names.sort();
+    names
 }
 
 /// The registration `token` belongs to, if any.
@@ -198,22 +241,52 @@ mod tests {
     #[test]
     fn register_and_find() {
         let (_tmp, dirs) = test_dirs();
-        let t1 = register(&dirs, "mcp-a", None).unwrap();
-        let t2 = register(&dirs, "mcp-b", None).unwrap();
+        let t1 = register(&dirs, "mcp-a", Uses::default()).unwrap();
+        let t2 = register(&dirs, "mcp-b", Uses::default()).unwrap();
         assert_eq!(t1.len(), 64);
         assert_eq!(find(&dirs, &t1).unwrap().unwrap().name, "mcp-a");
         assert_eq!(find(&dirs, &t2).unwrap().unwrap().name, "mcp-b");
         assert!(find(&dirs, "nope").unwrap().is_none());
         // Registering the name again replaces the token.
-        let t3 = register(&dirs, "mcp-a", None).unwrap();
+        let t3 = register(&dirs, "mcp-a", Uses::default()).unwrap();
         assert!(find(&dirs, &t1).unwrap().is_none());
         assert_eq!(find(&dirs, &t3).unwrap().unwrap().name, "mcp-a");
     }
 
     #[test]
+    fn uses() {
+        let (_tmp, dirs) = test_dirs();
+        let uses = Uses {
+            repo: Some("linux-mcp-server".into()),
+            agent: Some("claude".into()),
+            provider: Some("enmaas".into()),
+        };
+        register(&dirs, "mcp-a", uses.clone()).unwrap();
+        register(&dirs, "inner", Uses::default()).unwrap();
+        let text = std::fs::read_to_string(path(&dirs, "mcp-a")).unwrap();
+        assert!(text.contains(r#""agent": "claude""#), "{text}");
+        assert_eq!(repo_of(&dirs, "mcp-a").as_deref(), Some("linux-mcp-server"));
+        assert_eq!(repo_of(&dirs, "inner"), None);
+
+        // Only registrations that match, and only of existing sandboxes.
+        let regs = all(&dirs).unwrap();
+        assert_eq!(
+            existing_names(regs.clone(), ["mcp-a", "inner", "other"].into_iter()),
+            ["inner", "mcp-a"]
+        );
+        assert_eq!(
+            existing_names(regs, ["other"].into_iter()),
+            Vec::<String>::new()
+        );
+        // No openshell is needed when nothing matches.
+        let none = sandboxes_using(&dirs, |u| u.agent.as_deref() == Some("codex")).unwrap();
+        assert!(none.is_empty());
+    }
+
+    #[test]
     fn bound_id_is_kept() {
         let (_tmp, dirs) = test_dirs();
-        let token = register(&dirs, "mcp-a", None).unwrap();
+        let token = register(&dirs, "mcp-a", Uses::default()).unwrap();
         let mut reg = find(&dirs, &token).unwrap().unwrap();
         reg.sandbox_id = Some("uuid-1".into());
         write_json(&path(&dirs, "mcp-a"), &reg).unwrap();
@@ -235,7 +308,7 @@ mod tests {
             token_sha256: String::new(),
             created: created.into(),
             sandbox_id: id.map(Into::into),
-            repo: None,
+            uses: Uses::default(),
         };
         let ids = HashSet::from(["id-1"]);
         let none = HashSet::new();

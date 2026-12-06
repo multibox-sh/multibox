@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::argv;
 use crate::config::Config;
+use crate::daemon::registry;
 use crate::exec::{find_exe, run};
 use crate::openshell;
 use crate::paths::Dirs;
@@ -208,12 +209,54 @@ pub fn set_credentials(dirs: &Dirs, name: &str, from_existing: bool) -> Result<(
     Ok(())
 }
 
+/// Fail, naming them, if any `agents` or `sandboxes` use `what` (e.g.
+/// "Provider 'enmaas'"): deleting it would leave them broken.
+pub fn refuse_if_used(what: &str, agents: &[String], sandboxes: &[String]) -> Result<()> {
+    let mut users = vec![];
+    for (names, one, many) in [
+        (agents, "agent", "agents"),
+        (sandboxes, "sandbox", "sandboxes"),
+    ] {
+        match names.len() {
+            0 => {}
+            1 => users.push(format!("{one} {}", names[0])),
+            _ => users.push(format!("{many} {}", names.join(", "))),
+        }
+    }
+    if users.is_empty() {
+        return Ok(());
+    }
+    let hint = if sandboxes.is_empty() {
+        ""
+    } else {
+        " ('openshell sandbox delete <name>' deletes a sandbox)"
+    };
+    bail!(
+        "{what} is used by {}; delete {} first{hint}",
+        users.join(" and "),
+        if agents.len() + sandboxes.len() == 1 {
+            "it"
+        } else {
+            "them"
+        }
+    )
+}
+
 /// `mbox provider delete`: the configuration and the OpenShell provider.
+/// Refused while an agent or a sandbox uses the provider.
 pub fn delete(dirs: &Dirs, name: &str) -> Result<()> {
     let mut config = Config::load(dirs)?;
     if config.provider_type(name).is_none() {
         bail!("No provider '{name}'");
     }
+    let agents: Vec<String> = config
+        .agents()
+        .into_iter()
+        .filter(|a| a.provider.as_deref() == Some(name))
+        .map(|a| a.name)
+        .collect();
+    let sandboxes = registry::sandboxes_using(dirs, |u| u.provider.as_deref() == Some(name))?;
+    refuse_if_used(&format!("Provider '{name}'"), &agents, &sandboxes)?;
     let openshell = find_exe("openshell")?;
     if openshell::provider_names(&openshell)?.contains(name) {
         run(&argv![&openshell, "provider", "delete", name])?;
@@ -294,6 +337,31 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("No provider")
+        );
+    }
+
+    #[test]
+    fn refusals() {
+        let names = |n: &[&str]| -> Vec<String> { n.iter().map(|s| s.to_string()).collect() };
+        let refusal = |agents: &[&str], sandboxes: &[&str]| {
+            refuse_if_used("Provider 'p'", &names(agents), &names(sandboxes))
+                .err()
+                .map(|e| e.to_string())
+        };
+        assert_eq!(refusal(&[], &[]), None);
+        assert_eq!(
+            refusal(&["a"], &[]).unwrap(),
+            "Provider 'p' is used by agent a; delete it first"
+        );
+        assert_eq!(
+            refusal(&["a", "b"], &["s"]).unwrap(),
+            "Provider 'p' is used by agents a, b and sandbox s; delete them first \
+             ('openshell sandbox delete <name>' deletes a sandbox)"
+        );
+        assert!(
+            refusal(&[], &["s", "t"])
+                .unwrap()
+                .contains("by sandboxes s, t; delete them")
         );
     }
 }
