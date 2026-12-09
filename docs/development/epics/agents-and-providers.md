@@ -191,6 +191,8 @@ Nothing uses the providers yet: sandboxes still get `enmaas`. So
 
 ### Step 2 - Agents, and choosing them in `sandbox create`
 
+_Filed as PR #46_
+
 - `mbox agent create|list|delete` and `[agents.<name>]`. Until step 3,
   `agent create` requires `--provider`.
 - `Client` becomes an agent type (`claude-code`, `codex`). Image names,
