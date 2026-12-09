@@ -215,6 +215,8 @@ the host with real keys for each provider type.
 
 ### Step 3 - Subscription logins
 
+_Filed as PR #47_
+
 Agents without a provider. Each agent type gets the policy for its login
 hosts, added only to sandboxes whose agent has no provider (so a sandbox
 with an API key doesn't get them). The entrypoint starts the agent
