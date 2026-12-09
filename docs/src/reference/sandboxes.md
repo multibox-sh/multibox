@@ -6,8 +6,8 @@ task in one [repository](repositories.md): the repository is cloned inside it, o
 new branch named after the task, and a coding agent is started there.
 
 The sandbox's image and policy are generated from its [features](repository-features.md),
-and it gets the repository's GitHub token and its [agent's](agents.md) inference provider.
-It can create [virtual machines](virtual-machines.md#vms-in-a-sandbox) of its own.
+and it gets the repository's GitHub token and its [agent's](agents.md) inference provider, if
+it has one. It can create [virtual machines](virtual-machines.md#vms-in-a-sandbox) of its own.
 
 Once created, a sandbox is an ordinary OpenShell sandbox, and is otherwise managed with
 `openshell sandbox` commands.
@@ -108,7 +108,8 @@ agent gets standing instructions describing the sandbox: how to work on the task
 that the network is restricted, and how to use [VMs](virtual-machines.md#vms-in-a-sandbox).
 
 The agent is set up to use its [inference provider](providers.md), whose key OpenShell adds
-to the agent's requests: the key itself isn't in the sandbox.
+to the agent's requests: the key itself isn't in the sandbox. An agent without a provider
+asks you to [log in](agents.md#logins) the first time it starts.
 
 If the sandbox is restarted, the agent's previous conversation is continued.
 

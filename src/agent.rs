@@ -43,6 +43,37 @@ impl AgentType {
         }
     }
 
+    /// Network policy entries for the agent's own login (a Claude or
+    /// ChatGPT subscription), for sandboxes whose agent has no provider.
+    /// They aren't part of the agent's feature, so that a sandbox with a
+    /// provider doesn't get them, and its image is the same either way.
+    ///
+    /// The login's browser steps happen on the user's machine. In the
+    /// sandbox, the agent exchanges the code for tokens, refreshes them, and
+    /// (Codex) sends its requests to ChatGPT's backend.
+    pub fn login_policy(self) -> &'static str {
+        match self {
+            // Claude Code's login uses platform.claude.com, which it needs
+            // with any provider too, so its feature allows it.
+            AgentType::ClaudeCode => "",
+            // codex login --device-auth, and the ChatGPT backend
+            // (chatgpt.com/backend-api/codex) that a ChatGPT login uses
+            // instead of api.openai.com. /usr/local/bin/codex is a link to
+            // the installer's binary, which is what OpenShell matches.
+            AgentType::Codex => {
+                r#"  codex_login:
+    name: codex-login
+    endpoints:
+      - { host: auth.openai.com, port: 443 }
+      - { host: chatgpt.com, port: 443 }
+    binaries:
+      - { path: /usr/local/bin/codex }
+      - { path: /usr/local/lib/codex/** }
+"#
+            }
+        }
+    }
+
     fn display_name(self) -> &'static str {
         match self {
             AgentType::ClaudeCode => "Claude Code",
@@ -162,12 +193,6 @@ pub fn create(
     if config.agent(name).is_some() {
         bail!("Agent '{name}' already exists");
     }
-    if provider.is_none() {
-        bail!(
-            "Agents without a provider (using a Claude or ChatGPT login) aren't supported yet; \
-             give --provider (see 'mbox provider list')"
-        );
-    }
     check_provider(&config, agent_type, provider)?;
     config.set_agent(&AgentConfig {
         name: name.into(),
@@ -177,7 +202,7 @@ pub fn create(
     config.save()?;
     match provider {
         Some(p) => eprintln!("Created agent '{name}' ({agent_type}, using provider '{p}')"),
-        None => eprintln!("Created agent '{name}' ({agent_type})"),
+        None => eprintln!("Created agent '{name}' ({agent_type}, logging in to its own account)"),
     }
     Ok(())
 }
@@ -191,7 +216,8 @@ pub fn list(dirs: &Dirs) -> Result<()> {
     }
     let mut rows = vec![["NAME".to_string(), "TYPE".into(), "PROVIDER".into()]];
     for a in agents {
-        rows.push([a.name, a.agent_type, a.provider.unwrap_or_default()]);
+        let provider = a.provider.unwrap_or_else(|| "(own login)".into());
+        rows.push([a.name, a.agent_type, provider]);
     }
     crate::list::print_table(&rows);
     Ok(())
@@ -245,8 +271,8 @@ mod tests {
         create(&dirs, "codex", AgentType::Codex, Some("enmaas")).unwrap();
         assert!(create(&dirs, "claude", AgentType::Codex, Some("enmaas")).is_err());
         assert!(create(&dirs, "Bad", AgentType::Codex, Some("enmaas")).is_err());
-        // Not yet: agents without a provider.
-        assert!(create(&dirs, "sub", AgentType::Codex, None).is_err());
+        // Without a provider, the agent logs in itself.
+        create(&dirs, "sub", AgentType::Codex, None).unwrap();
         let err = create(&dirs, "x", AgentType::Codex, Some("anthropic")).unwrap_err();
         assert!(err.to_string().contains("Codex can't use"), "{err}");
         let err = create(&dirs, "x", AgentType::Codex, Some("nope")).unwrap_err();
@@ -265,6 +291,7 @@ mod tests {
             }
         );
         assert!(resolve(&config, "nope").is_err());
+        assert_eq!(resolve(&config, "sub").unwrap().provider, None);
 
         // A provider an agent uses isn't deleted.
         let err = provider::delete(&dirs, "enmaas").unwrap_err();
@@ -275,7 +302,10 @@ mod tests {
 
         delete(&dirs, "codex").unwrap();
         assert!(delete(&dirs, "codex").is_err());
-        assert_eq!(Config::load(&dirs).unwrap().agent_names(), ["claude"]);
+        assert_eq!(
+            Config::load(&dirs).unwrap().agent_names(),
+            ["claude", "sub"]
+        );
     }
 
     #[test]

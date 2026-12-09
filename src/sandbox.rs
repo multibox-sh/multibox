@@ -130,18 +130,31 @@ pub fn create_argv(
     Ok(args)
 }
 
-/// Write the policy for sandbox `name` (kept in `policies/<name>.yaml` in
+/// The policy entries for `spec`'s agent's own login: only an agent
+/// without a provider logs in.
+fn login_policy(spec: &Spec) -> &'static str {
+    match spec.chosen_agent() {
+        Some(agent) if agent.provider.is_none() => agent.agent_type.login_policy(),
+        _ => "",
+    }
+}
+
+/// Write the policy for sandbox `spec` (kept in `policies/<name>.yaml` in
 /// the data directory, to look at) and return its path.
 fn write_policy(
     dirs: &Dirs,
-    name: &str,
+    spec: &Spec,
     features: &[&Feature],
     mirror: Option<&str>,
 ) -> Result<PathBuf> {
     let dir = dirs.data.join("policies");
     std::fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
-    let path = dir.join(format!("{name}.yaml"));
-    let text = feature::policy(features, mirror.and_then(feature::url_host));
+    let path = dir.join(format!("{}.yaml", spec.name()));
+    let text = feature::policy(
+        features,
+        login_policy(spec),
+        mirror.and_then(feature::url_host),
+    );
     std::fs::write(&path, text).with_context(|| format!("Can't write {}", path.display()))?;
     Ok(path)
 }
@@ -232,7 +245,7 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     let features = spec.features()?;
     let image = spec.image_name();
     ensure_image(&dirs, &image, &features, mirror.as_deref())?;
-    let policy = write_policy(&dirs, &spec.name(), &features, mirror.as_deref())?;
+    let policy = write_policy(&dirs, spec, &features, mirror.as_deref())?;
     // Commits need an identity; without a repository, use it if there is
     // one (e.g. not in a test VM).
     let identity = if spec.no_repo {
@@ -292,6 +305,25 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
 mod tests {
     use super::*;
     use crate::exec::display;
+
+    #[test]
+    fn login_policies() {
+        let mut spec = Spec {
+            agent_name: "codex".into(),
+            agent: Some(crate::agent::Agent {
+                name: "codex".into(),
+                agent_type: AgentType::Codex,
+                ..crate::project::test_agent()
+            }),
+            ..Spec::default()
+        };
+        // An agent with a provider doesn't log in.
+        assert_eq!(login_policy(&spec), "");
+        spec.agent.as_mut().unwrap().provider = None;
+        assert!(login_policy(&spec).contains("auth.openai.com"));
+        spec.no_agent = true;
+        assert_eq!(login_policy(&spec), "");
+    }
 
     #[test]
     fn create_command() {

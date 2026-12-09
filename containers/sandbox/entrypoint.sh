@@ -55,10 +55,21 @@ unsupported_inference() {
 
 case "$SBOX_AGENT" in
     codex)
-        # Codex takes the provider's endpoint and key variable from its
-        # configuration. The key variable holds a placeholder: OpenShell
-        # puts the real key into requests to the provider's endpoint.
-        if ! [ -f "$HOME/.codex/config.toml" ] ; then
+        if [ -z "$SBOX_INFERENCE" ] ; then
+            # No provider: Codex uses the user's ChatGPT login, kept in
+            # ~/.codex. Its usual login waits for the browser to come back
+            # to localhost, which can't reach the sandbox, so log in with a
+            # device code instead.
+            if ! codex login status >/dev/null 2>&1 ; then
+                if ! codex login --device-auth ; then
+                    echo "Codex couldn't log in; starting a shell (try again with 'codex login --device-auth')" 1>&2
+                    exec /bin/bash
+                fi
+            fi
+        elif ! [ -f "$HOME/.codex/config.toml" ] ; then
+            # Codex takes the provider's endpoint and key variable from its
+            # configuration. The key variable holds a placeholder: OpenShell
+            # puts the real key into requests to the provider's endpoint.
             case "$SBOX_INFERENCE" in
                 redhat-enmaas)
                     PROVIDER_NAME=EnMaaS
@@ -107,6 +118,11 @@ EOF
                 ;;
             anthropic-api-key)
                 # The provider sets ANTHROPIC_API_KEY, for the default endpoint.
+                ;;
+            "")
+                # No provider: Claude Code asks the user to log in to their
+                # Claude account the first time it starts, and keeps the
+                # login in ~/.claude.
                 ;;
             *)
                 unsupported_inference
