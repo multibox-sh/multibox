@@ -23,8 +23,8 @@ You are running in an OpenShell sandbox created by multibox for one task.
   Don't run plain `env`, `printenv` or `set`, or read `/proc/*/environ`.
   Check a variable with `test -n "$VAR"`, or look at the environment with
   the values hidden: `env | sed -E 's/=openshell:.*/=<placeholder>/'`.
-- Files outside the working directory, `/tmp` and your home directory are
-  read-only.
+- Files outside the working directory, `/tmp`, `/var/tmp` and your home
+  directory are read-only.
 
 # Virtual machines
 

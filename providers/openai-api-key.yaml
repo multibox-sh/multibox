@@ -1,6 +1,6 @@
-id: codex-api
-display_name: Codex (OpenAI API key)
-description: OpenAI Codex CLI using an OpenAI API key
+id: openai-api-key
+display_name: OpenAI API key
+description: The OpenAI API, with an API key (Codex)
 category: agent
 inference_capable: true
 
@@ -20,6 +20,6 @@ endpoints:
     enforcement: enforce
 
 binaries:
-  - /usr/bin/codex
   - /usr/local/bin/codex
-  - /usr/lib/node_modules/@openai/**
+  # The Codex installer's binary, which /usr/local/bin/codex links to
+  - /usr/local/lib/codex/**

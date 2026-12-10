@@ -11,13 +11,14 @@ use ratatui::layout::Position;
 use ratatui::style::Style;
 
 use super::{bold, dim, draw_frame, highlight, next_key, put, text_len};
-use crate::project::{Client, MAX_NAME_LEN, Repo, Spec};
+use crate::agent::Agent;
+use crate::project::{MAX_NAME_LEN, Repo, Spec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Project,
     Task,
-    Client,
+    Agent,
     Create,
     Cancel,
 }
@@ -25,7 +26,7 @@ enum Field {
 const FIELDS: [Field; 5] = [
     Field::Project,
     Field::Task,
-    Field::Client,
+    Field::Agent,
     Field::Create,
     Field::Cancel,
 ];
@@ -42,12 +43,14 @@ pub enum FormResult {
     Continue,
     Beep,
     Cancel,
-    Create(Spec),
+    Create(Box<Spec>),
 }
 
 const TITLE: &str = " New sandbox ";
 const FOOTER: &str = " Tab/↑/↓ move · ←/→ change · Enter create · Esc cancel ";
 const LABEL_W: usize = 10;
+/// How the form shows the choice of no agent.
+const NO_AGENT: &str = "(none: a shell)";
 
 pub struct CreateForm {
     spec: Spec,
@@ -55,18 +58,30 @@ pub struct CreateForm {
     error: String,
     existing: HashSet<String>,
     repos: Vec<Repo>,
+    agents: Vec<Agent>,
 }
 
 impl CreateForm {
-    pub fn new(mut spec: Spec, existing: HashSet<String>, repos: Vec<Repo>) -> Self {
+    pub fn new(
+        mut spec: Spec,
+        existing: HashSet<String>,
+        repos: Vec<Repo>,
+        agents: Vec<Agent>,
+    ) -> Self {
         if spec.repo.is_none()
             && let Some(first) = repos.first()
         {
             spec.project = first.name.clone();
             spec.repo = Some(first.clone());
         }
-        if spec.client.is_none() {
-            spec.client = Some(Client::ALL[0]);
+        if !spec.no_agent && spec.agent.is_none() {
+            match agents.first() {
+                Some(first) => {
+                    spec.agent_name = first.name.clone();
+                    spec.agent = Some(first.clone());
+                }
+                None => spec.no_agent = true,
+            }
         }
         spec.slug.truncate(spec.max_slug());
         CreateForm {
@@ -75,6 +90,7 @@ impl CreateForm {
             error: String::new(),
             existing,
             repos,
+            agents,
         }
     }
 
@@ -91,7 +107,7 @@ impl CreateForm {
                 }
                 match self.spec.problem(&self.existing) {
                     Some(problem) => self.error = problem,
-                    None => return FormResult::Create(self.spec.clone()),
+                    None => return FormResult::Create(Box::new(self.spec.clone())),
                 }
             }
             KeyCode::Left | KeyCode::Right => {
@@ -111,9 +127,7 @@ impl CreateForm {
                         self.spec.slug.truncate(max);
                     }
                     Field::Project => {}
-                    Field::Client => {
-                        self.spec.client = self.spec.client.map(|c| c.cycle(step));
-                    }
+                    Field::Agent => self.cycle_agent(step),
                     Field::Create => self.focus = Field::Cancel,
                     Field::Cancel => self.focus = Field::Create,
                     Field::Task => {}
@@ -153,17 +167,49 @@ impl CreateForm {
     }
 
     fn inner_width(&self) -> usize {
-        let client_w: usize = Client::ALL.iter().map(|c| c.as_str().len() + 6).sum();
         let project_w = self.repos.iter().map(|r| r.name.len()).max().unwrap_or(6);
+        let agent_w = self
+            .agents
+            .iter()
+            .map(|a| a.name.len())
+            .chain([text_len(NO_AGENT)])
+            .max()
+            .unwrap();
         [
             text_len(FOOTER) + 2,
             LABEL_W + 4 + project_w + 4,
-            LABEL_W + 4 + client_w,
+            LABEL_W + 4 + agent_w + 4,
             LABEL_W + 4 + MAX_NAME_LEN + 10,
         ]
         .into_iter()
         .max()
         .unwrap()
+    }
+
+    /// Choose the agent `step` places away among the agents and no agent
+    /// (last), wrapping around.
+    fn cycle_agent(&mut self, step: isize) {
+        let n = self.agents.len() as isize + 1;
+        let i = if self.spec.no_agent {
+            n - 1
+        } else {
+            self.agents
+                .iter()
+                .position(|a| a.name == self.spec.agent_name)
+                .unwrap_or(0) as isize
+        };
+        match self.agents.get((i + step).rem_euclid(n) as usize) {
+            Some(agent) => {
+                self.spec.no_agent = false;
+                self.spec.agent_name = agent.name.clone();
+                self.spec.agent = Some(agent.clone());
+            }
+            None => {
+                self.spec.no_agent = true;
+                self.spec.agent_name.clear();
+                self.spec.agent = None;
+            }
+        }
     }
 
     pub fn render(&self, frame: &mut Frame) {
@@ -199,19 +245,20 @@ impl CreateForm {
         }
         put(buf, win, 3, vx, &task, focused(Field::Task));
 
-        put(buf, win, 4, x, "Client", label_style(Field::Client));
-        let mut cx = vx;
-        for c in Client::ALL {
-            let chosen = self.spec.client == Some(c);
-            let text = format!("({}) {c}", if chosen { '•' } else { ' ' });
-            let style = if chosen && self.focus == Field::Client {
-                highlight()
-            } else {
-                Style::new()
-            };
-            put(buf, win, 4, cx, &text, style);
-            cx += text_len(&text) as u16 + 3;
-        }
+        put(buf, win, 4, x, "Agent", label_style(Field::Agent));
+        let agent = if self.spec.no_agent {
+            NO_AGENT
+        } else {
+            &self.spec.agent_name
+        };
+        put(
+            buf,
+            win,
+            4,
+            vx,
+            &format!("‹ {agent} ›"),
+            focused(Field::Agent),
+        );
 
         put(buf, win, 6, x, "Sandbox", dim());
         let name = self.spec.name();
@@ -246,8 +293,9 @@ pub fn run(
     spec: Spec,
     existing: HashSet<String>,
     repos: Vec<Repo>,
+    agents: Vec<Agent>,
 ) -> Result<Option<Spec>> {
-    let mut form = CreateForm::new(spec, existing, repos);
+    let mut form = CreateForm::new(spec, existing, repos, agents);
     loop {
         terminal.draw(|f| form.render(f))?;
         let Some(key) = next_key()? else { continue };
@@ -258,7 +306,7 @@ pub fn run(
                 let _ = std::io::stdout().flush();
             }
             FormResult::Cancel => return Ok(None),
-            FormResult::Create(spec) => return Ok(Some(spec)),
+            FormResult::Create(spec) => return Ok(Some(*spec)),
         }
     }
 }
@@ -268,11 +316,21 @@ mod tests {
     use super::*;
     use crate::tui::test_util::{ch, ctrl, key, render};
 
+    fn agents() -> Vec<Agent> {
+        let codex = Agent {
+            name: "codex".into(),
+            agent_type: crate::agent::AgentType::Codex,
+            ..crate::project::test_agent()
+        };
+        vec![crate::project::test_agent(), codex]
+    }
+
     fn form() -> CreateForm {
         CreateForm::new(
             Spec::default(),
             HashSet::new(),
             vec![crate::project::test_repo()],
+            agents(),
         )
     }
 
@@ -286,8 +344,12 @@ mod tests {
     fn defaults() {
         let f = form();
         assert_eq!(f.spec.project, "linux-mcp-server");
-        assert_eq!(f.spec.client, Some(Client::Claude));
+        assert_eq!(f.spec.agent_name, "claude");
+        assert!(!f.spec.no_agent);
         assert_eq!(f.focus, Field::Task);
+        // Without agents, the only choice is none.
+        let f = CreateForm::new(Spec::default(), HashSet::new(), vec![], vec![]);
+        assert!(f.spec.no_agent);
     }
 
     #[test]
@@ -322,9 +384,18 @@ mod tests {
         assert_eq!(f.error, "A task name is required");
         type_str(&mut f, "task");
         f.handle_key(key(KeyCode::Tab));
-        assert_eq!(f.focus, Field::Client);
+        assert_eq!(f.focus, Field::Agent);
         f.handle_key(key(KeyCode::Right));
-        assert_eq!(f.spec.client, Some(Client::Codex));
+        assert_eq!(f.spec.agent_name, "codex");
+        f.handle_key(key(KeyCode::Right));
+        assert!(f.spec.no_agent);
+        assert_eq!(f.spec.agent, None);
+        f.handle_key(key(KeyCode::Right));
+        assert_eq!(f.spec.agent_name, "claude");
+        f.handle_key(key(KeyCode::Left));
+        f.handle_key(key(KeyCode::Left));
+        assert_eq!(f.spec.agent_name, "codex");
+        assert!(!f.spec.no_agent);
         f.handle_key(key(KeyCode::Up));
         f.handle_key(key(KeyCode::Up));
         assert_eq!(f.focus, Field::Project);
@@ -337,7 +408,7 @@ mod tests {
             panic!("expected create");
         };
         assert_eq!(spec.name(), "mcp-task");
-        assert_eq!(spec.client, Some(Client::Codex));
+        assert_eq!(spec.agent.unwrap().name, "codex");
     }
 
     #[test]
@@ -346,6 +417,7 @@ mod tests {
             Spec::default(),
             ["mcp-x".to_string()].into(),
             vec![crate::project::test_repo()],
+            agents(),
         );
         type_str(&mut f, "x");
         f.handle_key(key(KeyCode::Enter));
@@ -360,7 +432,7 @@ mod tests {
         assert!(screen.contains("New sandbox"));
         assert!(screen.contains("‹ linux-mcp-server ›"));
         assert!(screen.contains("demo___________"));
-        assert!(screen.contains("(•) claude"));
+        assert!(screen.contains("‹ claude ›"));
         assert!(screen.contains("mcp-demo  (8/19)"));
         assert!(screen.contains("[ Create ]"));
     }

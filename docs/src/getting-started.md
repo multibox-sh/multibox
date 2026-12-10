@@ -19,7 +19,7 @@ inference provider so that logging in is not necessary.
 ```sh
 # Uses ANTHROPIC_API_KEY from the environment
 mbox provider create --anthropic-api-key anthropic --from-existing
-mbox agent create --claude-code --provider anthropic claude
+mbox agent create --claude-code --provider anthropic claude-api
 ```
 
 Then add an initial repository and create a sandbox for it:

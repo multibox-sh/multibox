@@ -1,4 +1,4 @@
-id: enmaas
+id: redhat-enmaas
 display_name: Red Hat EnMaas
 description: Red Hat Engineering Model as a Service
 category: agent
@@ -35,7 +35,6 @@ endpoints:
 binaries:
   - /sandbox/.local/bin/claude
   - /sandbox/.local/share/claude/versions/*
-  - /usr/bin/curl
-  - /usr/bin/codex
   - /usr/local/bin/codex
-  - /usr/lib/node_modules/@openai/**
+  # The Codex installer's binary, which /usr/local/bin/codex links to
+  - /usr/local/lib/codex/**

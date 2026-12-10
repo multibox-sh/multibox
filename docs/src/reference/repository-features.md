@@ -36,14 +36,14 @@ The catalog of features is built into `mbox`:
 | `tool:uv`                   |         | Python and `uv`, with access to PyPI, Python downloads, and `uv`'s Python builds on GitHub                 |
 | `tool:rust`                 |         | Rust (Fedora's `cargo`, `rustc`, `clippy`, `rustfmt`), with access to crates.io                            |
 | `tool:tuicr`                | yes     | [`tuicr`](https://tuicr.dev), for reviewing the agent's changes                              |
-| `agent:claude`              |         | Claude Code, with access to the hosts it uses                                                              |
+| `agent:claude-code`         |         | Claude Code, with access to the hosts it uses                                                              |
 | `agent:codex`               |         | Codex                                                                                                      |
 | `vm-egress:rhel`            | yes     | VMs can reach Red Hat registration (`subscription.rhsm.redhat.com`) and the RHEL CDN (`cdn.redhat.com`)    |
 | `vm-egress:crates.io`       |         | VMs can reach crates.io                                                                                    |
 | `vm-egress:fedora-registry` |         | VMs can reach Fedora's container registry (`registry.fedoraproject.org`)                                   |
 | `vm-egress:openshell`       |         | VMs can reach OpenShell's container images on `quay.io`                                                    |
 
-The `agent:` features aren't given directly: a sandbox gets the one for the agent it runs.
+The `agent:` features aren't given directly: a sandbox gets the one for its [agent's](agents.md) type.
 
 ## A sandbox's features
 
@@ -51,7 +51,7 @@ A sandbox gets, in addition to what every sandbox has:
 
 - its repository's features
 - the default features, unless `--no-default-features` is given to `sandbox create`
-- the feature for its agent (`agent:claude` or `agent:codex`; none with `--bare`)
+- the feature for its agent's type (`agent:claude-code` or `agent:codex`; none with `--no-agent`)
 - any features given with `sandbox create --feature`
 
 The order in which features are listed doesn't matter.
@@ -71,13 +71,14 @@ host name, on port 443, without inspecting the TLS traffic.
 ## Images
 
 Sandbox images are built with `podman`, on top of `registry.fedoraproject.org/fedora:latest`,
-and named `mbox-<repo>-<agent>`, where `<agent>` is `claude`, `codex` or `bare`
-(`mbox-none-<agent>` for sandboxes created with `--no-repo`).
+and named `mbox-<repo>-<agent>`, where `<agent>` is the agent's type, `claude-code` or `codex`,
+or `none` for sandboxes created with `--no-agent` (and `<repo>` is `none` for sandboxes
+created with `--no-repo`).
 
 When a sandbox is created, its image is rebuilt if its contents would be different: if the
 features have changed, or if a new version of `mbox` has changed the files that go into it.
 [`mbox sandbox build-image`](sandboxes.md#sandbox-build-image) does this ahead of time.
-Since all of a repository's sandboxes with the same agent share an image name,
+Since all of a repository's sandboxes with the same type of agent share an image name,
 creating a sandbox with extra `--feature`s rebuilds the image, and so does the next sandbox
 created without them.
 

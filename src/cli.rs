@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::agent::AgentType;
 use crate::daemon::protocol::{VmOptions, parse_size_mib};
-use crate::project::Client;
+use crate::provider::ProviderType;
 
 #[derive(Debug, Parser)]
 #[command(name = "mbox", about = "Manage development sandboxes", version)]
@@ -41,6 +42,12 @@ pub enum Command {
     /// Manage the repositories sandboxes are created for
     #[command(subcommand)]
     Repo(RepoCommand),
+    /// Manage the agents that run in sandboxes
+    #[command(subcommand)]
+    Agent(AgentCommand),
+    /// Manage the inference providers agents use
+    #[command(subcommand)]
+    Provider(ProviderCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -210,16 +217,14 @@ pub struct SelectArgs {
 pub enum SandboxCommand {
     /// Create a new sandbox
     Create(CreateArgs),
-    /// Build a project's sandbox image if it's out of date ('create' does
-    /// this too)
+    /// Build a sandbox image if it's out of date ('create' does this too)
     BuildImage {
         #[command(flatten)]
-        client: ClientArgs,
+        agent: AgentArgs,
+        #[command(flatten)]
+        repo: RepoArgs,
         #[command(flatten)]
         features: FeatureArgs,
-        /// The repository, e.g. linux-mcp-server (without one, the image for
-        /// --no-repo sandboxes)
-        project: Option<String>,
     },
 }
 
@@ -230,19 +235,17 @@ pub struct CreateArgs {
     pub interactive: bool,
 
     #[command(flatten)]
-    pub client: ClientArgs,
+    pub agent: AgentArgs,
+
+    #[command(flatten)]
+    pub repo: RepoArgs,
 
     #[command(flatten)]
     pub features: FeatureArgs,
 
-    /// A sandbox without a repository; give just a name instead of
-    /// <repo>/<task>
-    #[arg(long)]
-    pub no_repo: bool,
-
-    /// Repository and task/branch name (or, with --no-repo, the sandbox's name)
-    #[arg(value_name = "REPO/TASK")]
-    pub target: Option<String>,
+    /// The task: the branch, and the sandbox's name after the repository's
+    /// prefix (with --no-repo, the sandbox's whole name)
+    pub task: Option<String>,
 
     /// Don't attach to the sandbox once it's created (without this, a
     /// terminal is needed); connect later with 'openshell sandbox connect'
@@ -252,6 +255,28 @@ pub struct CreateArgs {
     /// Internal: add a shell window to the current kitty tab once ready
     #[arg(long, hide = true, conflicts_with = "detach")]
     pub kitty_shell_window: bool,
+}
+
+/// The sandbox's agent: one of these is required.
+#[derive(Debug, Args)]
+pub struct AgentArgs {
+    /// The agent to run in the sandbox (see 'mbox agent list')
+    #[arg(short, long, value_name = "AGENT")]
+    pub agent: Option<String>,
+    /// No agent, just a shell
+    #[arg(long, conflicts_with = "agent")]
+    pub no_agent: bool,
+}
+
+/// The sandbox's repository: one of these is required.
+#[derive(Debug, Args)]
+pub struct RepoArgs {
+    /// The repository to work on (see 'mbox repo list')
+    #[arg(short, long, value_name = "REPO")]
+    pub repo: Option<String>,
+    /// No repository
+    #[arg(long, conflicts_with = "repo")]
+    pub no_repo: bool,
 }
 
 #[derive(Debug, Args)]
@@ -298,34 +323,99 @@ pub enum RepoCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// Create an agent
+    Create {
+        #[command(flatten)]
+        agent_type: AgentTypeArgs,
+        /// The inference provider it uses (see 'mbox provider list')
+        #[arg(long)]
+        provider: Option<String>,
+        /// Name for the agent, e.g. claude
+        name: String,
+    },
+    /// List agents
+    List,
+    /// Delete an agent
+    Delete { name: String },
+}
+
+/// The type of an agent.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct AgentTypeArgs {
+    /// Claude Code
+    #[arg(long)]
+    pub claude_code: bool,
+    /// Codex
+    #[arg(long)]
+    pub codex: bool,
+}
+
+impl AgentTypeArgs {
+    pub fn agent_type(&self) -> AgentType {
+        if self.claude_code {
+            AgentType::ClaudeCode
+        } else {
+            AgentType::Codex
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderCommand {
+    /// Create an inference provider, storing its API key in OpenShell
+    Create {
+        #[command(flatten)]
+        provider_type: ProviderTypeArgs,
+        /// Read the key from the environment (ANTHROPIC_API_KEY,
+        /// OPENAI_API_KEY or ENMAAS_KEY) instead of asking for it
+        #[arg(long)]
+        from_existing: bool,
+        /// Name for the provider, e.g. anthropic
+        name: String,
+    },
+    /// List inference providers
+    List,
+    /// Replace a provider's API key
+    SetCredentials {
+        /// Read the key from the environment instead of asking for it
+        #[arg(long)]
+        from_existing: bool,
+        name: String,
+    },
+    /// Delete a provider, and its key
+    Delete { name: String },
+}
+
+/// The type of an inference provider.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct ProviderTypeArgs {
+    /// The Anthropic API, with an API key (for Claude Code)
+    #[arg(long)]
+    pub anthropic_api_key: bool,
+    /// The OpenAI API, with an API key (for Codex)
+    #[arg(long)]
+    pub openai_api_key: bool,
+    /// Red Hat EnMaas (for Claude Code and Codex)
+    #[arg(long)]
+    pub redhat_enmaas: bool,
+}
+
+impl ProviderTypeArgs {
+    pub fn provider_type(&self) -> ProviderType {
+        match (self.anthropic_api_key, self.openai_api_key) {
+            (true, _) => ProviderType::AnthropicApiKey,
+            (_, true) => ProviderType::OpenaiApiKey,
+            _ => ProviderType::RedhatEnmaas,
+        }
+    }
+}
+#[derive(Debug, Subcommand)]
 pub enum FeatureCommand {
     /// List the available features
     List,
-}
-
-#[derive(Debug, Args)]
-#[group(multiple = false)]
-pub struct ClientArgs {
-    /// Run claude in the sandbox
-    #[arg(long)]
-    pub claude: bool,
-    /// Run codex in the sandbox
-    #[arg(long)]
-    pub codex: bool,
-    /// Just a shell
-    #[arg(long)]
-    pub bare: bool,
-}
-
-impl ClientArgs {
-    pub fn client(&self) -> Option<Client> {
-        match (self.claude, self.codex, self.bare) {
-            (true, _, _) => Some(Client::Claude),
-            (_, true, _) => Some(Client::Codex),
-            (_, _, true) => Some(Client::Bare),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -340,13 +430,27 @@ mod tests {
 
     #[test]
     fn parse_create() {
-        let cli = Cli::try_parse_from(["mbox", "sandbox", "create", "--codex", "p/t"]).unwrap();
+        let cli = Cli::try_parse_from(["mbox", "sandbox", "create", "-a", "codex", "-r", "p", "t"])
+            .unwrap();
         let Command::Sandbox(SandboxCommand::Create(args)) = cli.command else {
             panic!()
         };
-        assert_eq!(args.client.client(), Some(Client::Codex));
-        assert_eq!(args.target.as_deref(), Some("p/t"));
-        assert!(Cli::try_parse_from(["mbox", "sandbox", "create", "--codex", "--bare"]).is_err());
+        assert_eq!(args.agent.agent.as_deref(), Some("codex"));
+        assert_eq!(args.repo.repo.as_deref(), Some("p"));
+        assert_eq!(args.task.as_deref(), Some("t"));
+        let cli =
+            Cli::try_parse_from(["mbox", "sandbox", "create", "--no-agent", "--no-repo", "t"])
+                .unwrap();
+        let Command::Sandbox(SandboxCommand::Create(args)) = cli.command else {
+            panic!()
+        };
+        assert!(args.agent.no_agent && args.repo.no_repo);
+        let conflicting = |a: &[&str]| {
+            let argv = [&["mbox", "sandbox", "create"], a, &["t"]].concat();
+            Cli::try_parse_from(argv).is_err()
+        };
+        assert!(conflicting(&["-a", "codex", "--no-agent"]));
+        assert!(conflicting(&["-r", "p", "--no-repo"]));
         assert!(Cli::try_parse_from(["mbox", "select"]).is_err());
     }
 
@@ -382,5 +486,72 @@ mod tests {
             }
         );
         assert!(Cli::try_parse_from(["mbox", "vm", "create", "-i", "i", "-m", "8X", "v"]).is_err());
+    }
+
+    #[test]
+    fn parse_provider_create() {
+        let cli = Cli::try_parse_from([
+            "mbox",
+            "provider",
+            "create",
+            "--redhat-enmaas",
+            "--from-existing",
+            "enmaas",
+        ])
+        .unwrap();
+        let Command::Provider(ProviderCommand::Create {
+            provider_type,
+            from_existing,
+            name,
+        }) = cli.command
+        else {
+            panic!()
+        };
+        assert_eq!(provider_type.provider_type(), ProviderType::RedhatEnmaas);
+        assert!(from_existing);
+        assert_eq!(name, "enmaas");
+        // Exactly one type.
+        assert!(Cli::try_parse_from(["mbox", "provider", "create", "p"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "mbox",
+                "provider",
+                "create",
+                "--anthropic-api-key",
+                "--openai-api-key",
+                "p"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parse_agent_create() {
+        let cli = Cli::try_parse_from([
+            "mbox",
+            "agent",
+            "create",
+            "--claude-code",
+            "--provider",
+            "anthropic",
+            "claude",
+        ])
+        .unwrap();
+        let Command::Agent(AgentCommand::Create {
+            agent_type,
+            provider,
+            name,
+        }) = cli.command
+        else {
+            panic!()
+        };
+        assert_eq!(agent_type.agent_type(), AgentType::ClaudeCode);
+        assert_eq!(provider.as_deref(), Some("anthropic"));
+        assert_eq!(name, "claude");
+        assert!(Cli::try_parse_from(["mbox", "agent", "create", "a"]).is_err());
+        assert!(
+            Cli::try_parse_from(["mbox", "agent", "create", "--codex", "--claude-code", "a"])
+                .is_err()
+        );
     }
 }

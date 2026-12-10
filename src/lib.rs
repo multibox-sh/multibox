@@ -1,5 +1,6 @@
 //! MultiBox: utilities for maintaining developer environments.
 
+pub mod agent;
 pub mod cli;
 pub mod commands;
 pub mod config;
@@ -12,8 +13,10 @@ pub mod list;
 pub mod openshell;
 pub mod paths;
 pub mod project;
+pub mod provider;
 pub mod repo;
 pub mod sandbox;
+pub mod secret;
 pub mod tui;
 pub mod vm;
 pub mod vmimage;
@@ -37,14 +40,13 @@ pub fn main() -> i32 {
             (Ok(0), false)
         }
         Command::Repo(cmd) => (commands::repo(cmd), false),
+        Command::Agent(cmd) => (commands::agent(cmd), false),
+        Command::Provider(cmd) => (commands::provider(cmd), false),
         Command::Sandbox(SandboxCommand::BuildImage {
-            client,
+            agent,
+            repo,
             features,
-            project,
-        }) => (
-            commands::build_image(project.as_deref(), client, features),
-            false,
-        ),
+        }) => (commands::build_image(agent, repo, features), false),
         Command::Sandbox(SandboxCommand::Create(args)) => {
             (commands::sandbox_create(args), args.kitty_shell_window)
         }

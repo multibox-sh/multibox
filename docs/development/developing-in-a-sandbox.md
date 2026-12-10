@@ -104,7 +104,7 @@ exercise most of multibox. Without a terminal (as an agent), create it with
 `--detach`, and run commands in it with `openshell sandbox exec`:
 
 ```sh
-ssh dev.mbox.test mbox sandbox create --no-repo --no-default-features --bare --detach t1
+ssh dev.mbox.test mbox sandbox create --no-repo --no-default-features --no-agent --detach t1
 ssh dev.mbox.test 'openshell sandbox exec t1 -- bash -lc "mbox vm list"'
 ```
 
@@ -114,8 +114,9 @@ From inside it, `mbox vm create -i <image> --memory 2G v1` makes an inner VM
 4G default is refused. Inner VMs are nested a level deeper, but with KVM
 they still boot in about 15 s.
 
-The bare image is minimal (no `pkill`, for one). `openshell sandbox
-delete t1` deletes the sandbox, and its VMs within a minute.
+The image without an agent or repository (`mbox-none-none`) is minimal (no
+`pkill`, for one). `openshell sandbox delete t1` deletes the sandbox, and its
+VMs within a minute.
 
 Inner sandboxes get credential placeholders too, from the inner OpenShell's
 providers, and the outer proxy refuses requests containing them just the

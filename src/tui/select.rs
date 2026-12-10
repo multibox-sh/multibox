@@ -17,7 +17,7 @@ use crate::project::Spec;
 #[derive(Debug, PartialEq, Eq)]
 pub enum MenuAction {
     Open(String),
-    Create(Spec),
+    Create(Box<Spec>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -171,11 +171,12 @@ pub fn run(
             KeyResult::Quit => return Ok(None),
             KeyResult::Open(name) => return Ok(Some(MenuAction::Open(name))),
             KeyResult::New => {
-                let repos = Config::load(&Dirs::from_env()?)?.repos();
+                let config = Config::load(&Dirs::from_env()?)?;
+                let (repos, agents) = (config.repos(), crate::agent::usable(&config));
                 if let Some(spec) =
-                    super::form::run(terminal, Spec::default(), menu.existing(), repos)?
+                    super::form::run(terminal, Spec::default(), menu.existing(), repos, agents)?
                 {
-                    return Ok(Some(MenuAction::Create(spec)));
+                    return Ok(Some(MenuAction::Create(Box::new(spec))));
                 }
             }
         }

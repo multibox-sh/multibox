@@ -152,12 +152,57 @@ impl Config {
         }
     }
 
-    pub fn vmimage_names(&self) -> Vec<String> {
+    /// The names of the tables in `[<section>]`, in the order they're
+    /// configured.
+    fn entry_names(&self, section: &str) -> Vec<String> {
         self.doc
-            .get("vmimage")
+            .get(section)
             .and_then(|i| i.as_table_like())
             .map(|t| t.iter().map(|(k, _)| k.to_string()).collect())
             .unwrap_or_default()
+    }
+
+    /// The table `[<section>.<name>]`, created if needed.
+    fn entry_mut(&mut self, section: &str, name: &str) -> &mut dyn TableLike {
+        self.doc
+            .entry(section)
+            .or_insert_with(|| {
+                let mut t = toml_edit::Table::new();
+                t.set_implicit(true);
+                Item::Table(t)
+            })
+            .as_table_like_mut()
+            .unwrap_or_else(|| panic!("{section} is not a table"))
+            .entry(name)
+            .or_insert(toml_edit::table())
+            .as_table_like_mut()
+            .unwrap_or_else(|| panic!("{section}.{name} is not a table"))
+    }
+
+    /// Remove `[<section>.<name>]`, and `[<section>]` if that leaves it
+    /// empty. Returns false if it didn't exist.
+    fn remove_entry(&mut self, section: &str, name: &str) -> bool {
+        let removed = self
+            .doc
+            .get_mut(section)
+            .and_then(|i| i.as_table_like_mut())
+            .and_then(|t| t.remove(name))
+            .is_some();
+        if self
+            .doc
+            .get(section)
+            .and_then(|i| i.as_table_like())
+            .is_some_and(|t| t.is_empty())
+        {
+            self.doc.remove(section);
+        }
+        removed
+    }
+}
+
+impl Config {
+    pub fn vmimage_names(&self) -> Vec<String> {
+        self.entry_names("vmimage")
     }
 
     pub fn vmimage(&self, name: &str) -> Option<VmImageConfig> {
@@ -172,49 +217,20 @@ impl Config {
     }
 
     pub fn set_vmimage(&mut self, name: &str, image: &VmImageConfig) {
-        let vmimage = self
-            .doc
-            .entry("vmimage")
-            .or_insert_with(|| {
-                let mut t = toml_edit::Table::new();
-                t.set_implicit(true);
-                Item::Table(t)
-            })
-            .as_table_like_mut()
-            .expect("vmimage is a table");
-        let entry = vmimage.entry(name).or_insert(toml_edit::table());
-        let table = entry.as_table_like_mut().expect("image is a table");
+        let table = self.entry_mut("vmimage", name);
         table.insert("description", toml_edit::value(&image.description));
         table.insert("os", toml_edit::value(&image.os));
     }
 
     /// Remove an image's configuration; returns false if it didn't exist.
     pub fn remove_vmimage(&mut self, name: &str) -> bool {
-        let removed = self
-            .doc
-            .get_mut("vmimage")
-            .and_then(|i| i.as_table_like_mut())
-            .and_then(|t| t.remove(name))
-            .is_some();
-        if self
-            .doc
-            .get("vmimage")
-            .and_then(|i| i.as_table_like())
-            .is_some_and(|t| t.is_empty())
-        {
-            self.doc.remove("vmimage");
-        }
-        removed
+        self.remove_entry("vmimage", name)
     }
 }
 
 impl Config {
     pub fn repo_names(&self) -> Vec<String> {
-        self.doc
-            .get("repos")
-            .and_then(|i| i.as_table_like())
-            .map(|t| t.iter().map(|(k, _)| k.to_string()).collect())
-            .unwrap_or_default()
+        self.entry_names("repos")
     }
 
     pub fn repo(&self, name: &str) -> Option<Repo> {
@@ -249,18 +265,7 @@ impl Config {
     /// Add or replace a repository's url, prefix and features (other
     /// settings, like quota overrides, are kept).
     pub fn set_repo(&mut self, repo: &Repo) {
-        let repos = self
-            .doc
-            .entry("repos")
-            .or_insert_with(|| {
-                let mut t = toml_edit::Table::new();
-                t.set_implicit(true);
-                Item::Table(t)
-            })
-            .as_table_like_mut()
-            .expect("repos is a table");
-        let entry = repos.entry(&repo.name).or_insert(toml_edit::table());
-        let table = entry.as_table_like_mut().expect("repo is a table");
+        let table = self.entry_mut("repos", &repo.name);
         table.insert("url", toml_edit::value(&repo.url));
         table.insert("prefix", toml_edit::value(&repo.prefix));
         let features: toml_edit::Array = repo.features.iter().map(String::as_str).collect();
@@ -269,21 +274,88 @@ impl Config {
 
     /// Remove a repository; returns false if it didn't exist.
     pub fn remove_repo(&mut self, name: &str) -> bool {
-        let removed = self
-            .doc
-            .get_mut("repos")
-            .and_then(|i| i.as_table_like_mut())
-            .and_then(|t| t.remove(name))
-            .is_some();
-        if self
-            .doc
-            .get("repos")
-            .and_then(|i| i.as_table_like())
-            .is_some_and(|t| t.is_empty())
-        {
-            self.doc.remove("repos");
-        }
-        removed
+        self.remove_entry("repos", name)
+    }
+}
+
+impl Config {
+    /// The names of the inference providers, in the order they're
+    /// configured.
+    pub fn provider_names(&self) -> Vec<String> {
+        self.entry_names("providers")
+    }
+
+    /// The type of inference provider `name`, if it exists.
+    pub fn provider_type(&self, name: &str) -> Option<String> {
+        self.item(&["providers".into(), name.into()])?
+            .as_table_like()?;
+        Some(
+            self.get_path(&["providers", name, "type"])
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Add or replace inference provider `name`.
+    pub fn set_provider(&mut self, name: &str, provider_type: &str) {
+        self.entry_mut("providers", name)
+            .insert("type", toml_edit::value(provider_type));
+    }
+
+    /// Remove an inference provider; returns false if it didn't exist.
+    pub fn remove_provider(&mut self, name: &str) -> bool {
+        self.remove_entry("providers", name)
+    }
+}
+
+/// An agent (`[agents.<name>]`), as configured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentConfig {
+    pub name: String,
+    /// The agent type, e.g. `claude-code` (see [`crate::agent`]).
+    pub agent_type: String,
+    /// The inference provider it uses, if any.
+    pub provider: Option<String>,
+}
+
+impl Config {
+    /// The names of the agents, in the order they're configured.
+    pub fn agent_names(&self) -> Vec<String> {
+        self.entry_names("agents")
+    }
+
+    pub fn agent(&self, name: &str) -> Option<AgentConfig> {
+        self.item(&["agents".into(), name.into()])?
+            .as_table_like()?;
+        Some(AgentConfig {
+            name: name.into(),
+            agent_type: self.get_path(&["agents", name, "type"]).unwrap_or_default(),
+            provider: self
+                .get_path(&["agents", name, "provider"])
+                .filter(|p| !p.is_empty()),
+        })
+    }
+
+    /// All agents, in the order they're configured.
+    pub fn agents(&self) -> Vec<AgentConfig> {
+        self.agent_names()
+            .iter()
+            .filter_map(|n| self.agent(n))
+            .collect()
+    }
+
+    /// Add or replace an agent.
+    pub fn set_agent(&mut self, agent: &AgentConfig) {
+        let table = self.entry_mut("agents", &agent.name);
+        table.insert("type", toml_edit::value(&agent.agent_type));
+        match &agent.provider {
+            Some(p) => table.insert("provider", toml_edit::value(p)),
+            None => table.remove("provider"),
+        };
+    }
+
+    /// Remove an agent; returns false if it didn't exist.
+    pub fn remove_agent(&mut self, name: &str) -> bool {
+        self.remove_entry("agents", name)
     }
 }
 
@@ -432,5 +504,59 @@ mod tests {
         c.save().unwrap();
         let c = Config::load(&dirs).unwrap();
         assert_eq!(c.get("rhel.org_id").unwrap().as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn providers() {
+        let mut c = config("[rhel]\norg_id = \"1\"\n");
+        c.set_provider("anthropic", "anthropic-api-key");
+        c.set_provider("enmaas", "redhat-enmaas");
+        assert_eq!(c.provider_names(), ["anthropic", "enmaas"]);
+        assert_eq!(c.provider_type("enmaas").as_deref(), Some("redhat-enmaas"));
+        assert_eq!(c.provider_type("nope"), None);
+        assert!(
+            c.doc
+                .to_string()
+                .contains("[providers.anthropic]\ntype = \"anthropic-api-key\"\n")
+        );
+        assert!(c.remove_provider("anthropic"));
+        assert!(!c.remove_provider("anthropic"));
+        assert!(c.remove_provider("enmaas"));
+        assert_eq!(c.doc.to_string(), "[rhel]\norg_id = \"1\"\n");
+    }
+
+    #[test]
+    fn agents() {
+        let mut c = config("");
+        let claude = AgentConfig {
+            name: "claude".into(),
+            agent_type: "claude-code".into(),
+            provider: Some("anthropic".into()),
+        };
+        c.set_agent(&claude);
+        c.set_agent(&AgentConfig {
+            name: "codex".into(),
+            agent_type: "codex".into(),
+            provider: None,
+        });
+        assert_eq!(c.agent_names(), ["claude", "codex"]);
+        assert_eq!(c.agent("claude"), Some(claude.clone()));
+        assert_eq!(c.agent("codex").unwrap().provider, None);
+        assert_eq!(c.agents().len(), 2);
+        assert!(
+            c.doc
+                .to_string()
+                .contains("[agents.claude]\ntype = \"claude-code\"\nprovider = \"anthropic\"\n")
+        );
+        // Replacing an agent can drop its provider.
+        c.set_agent(&AgentConfig {
+            provider: None,
+            ..claude
+        });
+        assert_eq!(c.agent("claude").unwrap().provider, None);
+        assert!(c.remove_agent("claude"));
+        assert!(c.remove_agent("codex"));
+        assert!(!c.remove_agent("codex"));
+        assert_eq!(c.doc.to_string(), "");
     }
 }

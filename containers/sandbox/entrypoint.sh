@@ -46,45 +46,53 @@ if ! $RESUME ; then
     RESUMING=false
 fi
 
-# Wait until the inference server is reachable before starting the agent.
-# This was added after claude failed to talk to the server at startup a few times;
-# it has never actually needed to wait since, so it may not be fixing
-# anything. (Any HTTP response counts as reachable.)
-wait_for_inference() {
-    local url="https://api.enmaas.devshift.net/v1/models"
-    local i
-    for i in $(seq 1 10) ; do
-        if curl --silent --max-time 5 --output /dev/null \
-                --header "Authorization: Bearer $ENMAAS_KEY" "$url" ; then
-            return 0
-        fi
-        echo "Waiting for $url to become available ($i/10)" 1>&2
-        sleep 1
-    done
-    return 1
+# mbox only gives an agent an inference provider (of type $SBOX_INFERENCE)
+# that it supports, so this shouldn't happen.
+unsupported_inference() {
+    echo "$SBOX_AGENT doesn't support inference provider type '$SBOX_INFERENCE'; starting a shell" 1>&2
+    exec /bin/bash
 }
 
-case "$SBOX_CLIENT" in
-    claude|codex)
-        if ! wait_for_inference ; then
-            echo "Can't reach the inference server; starting a shell for debugging" 1>&2
-            /bin/bash
-            exit 1
-        fi
-        ;;
-esac
-
-case "$SBOX_CLIENT" in
+case "$SBOX_AGENT" in
     codex)
-        if ! [ -f "$HOME/.codex/config.toml" ] ; then
+        if [ -z "$SBOX_INFERENCE" ] ; then
+            # No provider: Codex uses the user's ChatGPT login, kept in
+            # ~/.codex. Its usual login waits for the browser to come back
+            # to localhost, which can't reach the sandbox, so log in with a
+            # device code instead.
+            if ! codex login status >/dev/null 2>&1 ; then
+                if ! codex login --device-auth ; then
+                    echo "Codex couldn't log in; starting a shell (try again with 'codex login --device-auth')" 1>&2
+                    exec /bin/bash
+                fi
+            fi
+        elif ! [ -f "$HOME/.codex/config.toml" ] ; then
+            # Codex takes the provider's endpoint and key variable from its
+            # configuration. The key variable holds a placeholder: OpenShell
+            # puts the real key into requests to the provider's endpoint.
+            case "$SBOX_INFERENCE" in
+                redhat-enmaas)
+                    PROVIDER_NAME=EnMaaS
+                    BASE_URL=https://api.enmaas.devshift.net/v1
+                    KEY_VAR=ENMAAS_KEY
+                    ;;
+                openai-api-key)
+                    PROVIDER_NAME=OpenAI
+                    BASE_URL=https://api.openai.com/v1
+                    KEY_VAR=OPENAI_API_KEY
+                    ;;
+                *)
+                    unsupported_inference
+                    ;;
+            esac
             mkdir -p "$HOME/.codex"
             cat > "$HOME/.codex/config.toml" <<EOF
-model_provider = "enmaas"
+model_provider = "$SBOX_INFERENCE"
 
-[model_providers.enmaas]
-name = "EnMaaS"
-base_url = "https://api.enmaas.devshift.net/v1"
-env_key = "ENMAAS_KEY"
+[model_providers.$SBOX_INFERENCE]
+name = "$PROVIDER_NAME"
+base_url = "$BASE_URL"
+env_key = "$KEY_VAR"
 wire_api = "responses"
 EOF
         fi
@@ -93,24 +101,37 @@ EOF
         else
             ARGS=()
         fi
-        exec codex --dangerously-bypass-approvals-and-sandbox "${ARGS[@]}" "$@"
+        # Without its background daemon: Codex would download it into ~/.codex
+        # and run that copy, apart from the one installed in the image, and
+        # what the daemon is for (remote control, background agents) isn't
+        # useful in a sandbox (https://github.com/openai/codex/issues/41188).
+        exec codex --no-daemon --dangerously-bypass-approvals-and-sandbox "${ARGS[@]}" "$@"
         ;;
-    claude)
-        # EnMaas's Anthropic API wants the key as x-api-key (ANTHROPIC_API_KEY),
-        # and OpenShell only puts a provider credential where the provider's
-        # profile says: ENMAAS_ANTHROPIC_KEY is the x-api-key one (see
-        # providers/enmaas.yaml).
-        if [ -z "${ENMAAS_ANTHROPIC_KEY:-}" ] ; then
-            echo "The enmaas provider has no ENMAAS_ANTHROPIC_KEY; on the host, update it with:" 1>&2
-            echo "  openshell profile update --file providers/enmaas.yaml enmaas" 1>&2
-            echo "  ENMAAS_ANTHROPIC_KEY=\$ENMAAS_KEY openshell provider update enmaas --credential ENMAAS_ANTHROPIC_KEY" 1>&2
-            echo "and recreate this sandbox. Starting a shell instead." 1>&2
-            exec /bin/bash
-        fi
-        ANTHROPIC_BASE_URL="https://api.enmaas.devshift.net"
-        ANTHROPIC_API_KEY="$ENMAAS_ANTHROPIC_KEY"
-        CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
-        export ANTHROPIC_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
+    claude-code)
+        case "$SBOX_INFERENCE" in
+            redhat-enmaas)
+                # EnMaas's Anthropic API wants the key as x-api-key
+                # (ANTHROPIC_API_KEY), and OpenShell only puts a provider
+                # credential where the provider's profile says:
+                # ENMAAS_ANTHROPIC_KEY is the x-api-key one (see
+                # providers/redhat-enmaas.yaml).
+                ANTHROPIC_BASE_URL="https://api.enmaas.devshift.net"
+                ANTHROPIC_API_KEY="$ENMAAS_ANTHROPIC_KEY"
+                CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
+                export ANTHROPIC_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
+                ;;
+            anthropic-api-key)
+                # The provider sets ANTHROPIC_API_KEY, for the default endpoint.
+                ;;
+            "")
+                # No provider: Claude Code asks the user to log in to their
+                # Claude account the first time it starts, and keeps the
+                # login in ~/.claude.
+                ;;
+            *)
+                unsupported_inference
+                ;;
+        esac
         if $RESUMING ; then
             ARGS=(--continue)
         else
@@ -118,11 +139,11 @@ EOF
         fi
         claude --permission-mode auto "${ARGS[@]}" "$@"
         ;;
-    ""|bare)
+    "")
         exec /bin/bash "$@"
         ;;
     *)
-        echo "Unknown \$SBOX_CLIENT value: $SBOX_CLIENT" 1>&2
+        echo "Unknown \$SBOX_AGENT value: $SBOX_AGENT" 1>&2
         exit 1
         ;;
 esac

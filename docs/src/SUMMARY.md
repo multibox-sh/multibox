@@ -10,6 +10,8 @@
   - [Configuration](./reference/configuration.md)
   - [Repositories](./reference/repositories.md)
   - [Repository Features](./reference/repository-features.md)
+  - [Agents](./reference/agents.md)
+  - [Inference Providers](./reference/providers.md)
   - [Sandboxes](./reference/sandboxes.md)
   - [Virtual Machines](./reference/virtual-machines.md)
   - [VM Images](./reference/vm-images.md)

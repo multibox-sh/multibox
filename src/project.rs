@@ -1,48 +1,17 @@
-//! Agent clients, and the specification of a sandbox to create.
+//! The specification of a sandbox to create.
 
 use std::collections::HashSet;
-use std::fmt;
 
+use crate::agent::{Agent, AgentType};
 pub use crate::config::Repo;
 use crate::feature;
 
 /// https://github.com/ai-openshell/openshell/issues/4631
 pub const MAX_NAME_LEN: usize = 19;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Client {
-    Claude,
-    Codex,
-    Bare,
-}
-
-impl Client {
-    pub const ALL: [Client; 3] = [Client::Claude, Client::Codex, Client::Bare];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Client::Claude => "claude",
-            Client::Codex => "codex",
-            Client::Bare => "bare",
-        }
-    }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|&c| c == self).unwrap()
-    }
-
-    /// The client `step` positions away, wrapping around.
-    pub fn cycle(self, step: isize) -> Client {
-        let n = Self::ALL.len() as isize;
-        Self::ALL[(self.index() as isize + step).rem_euclid(n) as usize]
-    }
-}
-
-impl fmt::Display for Client {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+/// What image names say for a sandbox without an agent, or without a
+/// repository.
+pub const IMAGE_NONE: &str = "none";
 
 /// True if `slug` is usable as a task name / git branch / sandbox suffix.
 pub fn is_valid_slug(slug: &str) -> bool {
@@ -54,7 +23,7 @@ pub fn is_valid_slug(slug: &str) -> bool {
         && !slug.ends_with('-')
 }
 
-/// What to create: repository, task slug and client.
+/// What to create: repository, task slug and agent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spec {
     /// The repository's name, as given.
@@ -64,7 +33,12 @@ pub struct Spec {
     /// A sandbox without a repository (`--no-repo`), named just `slug`.
     pub no_repo: bool,
     pub slug: String,
-    pub client: Option<Client>,
+    /// The agent's name, as given.
+    pub agent_name: String,
+    /// The agent, once found (see [`Spec::resolve`]).
+    pub agent: Option<Agent>,
+    /// A sandbox without an agent (`--no-agent`), running a shell.
+    pub no_agent: bool,
     /// Features beyond the project's, the defaults and the agent's.
     pub features: Vec<String>,
     /// Leave out [`feature::DEFAULT_FEATURES`].
@@ -72,9 +46,11 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// Look up [`Spec::project`] among `repos`.
-    pub fn resolve(&mut self, repos: &[Repo]) {
+    /// Look up [`Spec::project`] among `repos`, and [`Spec::agent_name`]
+    /// among `agents`.
+    pub fn resolve(&mut self, repos: &[Repo], agents: &[Agent]) {
         self.repo = repos.iter().find(|r| r.name == self.project).cloned();
+        self.agent = agents.iter().find(|a| a.name == self.agent_name).cloned();
     }
 
     pub fn prefix(&self) -> &str {
@@ -97,6 +73,16 @@ impl Spec {
         }
     }
 
+    /// The agent, or None without an agent.
+    pub fn chosen_agent(&self) -> Option<&Agent> {
+        self.agent.as_ref().filter(|_| !self.no_agent)
+    }
+
+    /// The agent's type, or None without an agent.
+    pub fn agent_type(&self) -> Option<AgentType> {
+        self.chosen_agent().map(|a| a.agent_type)
+    }
+
     /// Description of what's wrong with the spec, or None if it is valid.
     pub fn problem(&self, existing: &HashSet<String>) -> Option<String> {
         if !self.no_repo && self.repo.is_none() {
@@ -106,6 +92,16 @@ impl Spec {
                 format!(
                     "Unknown repository '{}' (see 'mbox repo list')",
                     self.project
+                )
+            });
+        }
+        if !self.no_agent && self.agent.is_none() {
+            return Some(if self.agent_name.is_empty() {
+                "Choose an agent (see 'mbox agent list'), or --no-agent".into()
+            } else {
+                format!(
+                    "Unknown agent '{}' (see 'mbox agent list')",
+                    self.agent_name
                 )
             });
         }
@@ -125,10 +121,6 @@ impl Spec {
                 name.len()
             ));
         }
-        if self.client.is_none() {
-            let all: Vec<_> = Client::ALL.iter().map(|c| c.as_str()).collect();
-            return Some(format!("Choose a client: {}", all.join(", ")));
-        }
         if existing.contains(&name) {
             return Some(format!("Sandbox '{name}' already exists"));
         }
@@ -145,10 +137,8 @@ impl Spec {
         if !self.no_default_features {
             names.extend(feature::DEFAULT_FEATURES.iter().map(|f| f.to_string()));
         }
-        match self.client {
-            Some(Client::Claude) => names.push("agent:claude".into()),
-            Some(Client::Codex) => names.push("agent:codex".into()),
-            Some(Client::Bare) | None => {}
+        if let Some(t) = self.agent_type() {
+            names.push(t.feature().into());
         }
         names.extend(self.features.iter().cloned());
         names
@@ -159,30 +149,17 @@ impl Spec {
         feature::resolve(&self.feature_names())
     }
 
-    /// The name of the sandbox's image: `mbox-<repo>-<client>`, or
-    /// `mbox-none-<client>` without a repository.
+    /// The name of the sandbox's image: `mbox-<repo>-<agent type>`, with
+    /// `none` for no repository or no agent. The image only depends on the
+    /// agent's type, not its provider.
     pub fn image_name(&self) -> String {
-        let client = self.client.map_or("bare", Client::as_str);
-        let repo = if self.no_repo { "none" } else { &self.project };
-        format!("mbox-{repo}-{client}")
-    }
-
-    /// `<repo>/<task>` (or just `<name>` without a repository), as
-    /// accepted on the command line.
-    pub fn target(&self) -> String {
-        if self.no_repo {
-            self.slug.clone()
+        let agent = self.agent_type().map_or(IMAGE_NONE, AgentType::as_str);
+        let repo = if self.no_repo {
+            IMAGE_NONE
         } else {
-            format!("{}/{}", self.project, self.slug)
-        }
-    }
-}
-
-/// Parse `<repo>/<task>`.
-pub fn parse_target(target: &str) -> anyhow::Result<(String, String)> {
-    match target.split_once('/') {
-        Some((project, slug)) => Ok((project.to_string(), slug.to_string())),
-        None => anyhow::bail!("Expected <repo>/<task>, got '{target}'"),
+            &self.project
+        };
+        format!("mbox-{repo}-{agent}")
     }
 }
 
@@ -197,6 +174,19 @@ pub fn test_repo() -> Repo {
     }
 }
 
+/// A Claude Code agent using EnMaas, for tests.
+#[cfg(test)]
+pub fn test_agent() -> Agent {
+    Agent {
+        name: "claude".into(),
+        agent_type: AgentType::ClaudeCode,
+        provider: Some(crate::agent::AgentProvider {
+            name: "enmaas".into(),
+            provider_type: crate::provider::ProviderType::RedhatEnmaas,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,7 +196,8 @@ mod tests {
             project: "linux-mcp-server".into(),
             repo: Some(test_repo()),
             slug: slug.into(),
-            client: Some(Client::Claude),
+            agent_name: "claude".into(),
+            agent: Some(test_agent()),
             ..Spec::default()
         }
     }
@@ -242,14 +233,21 @@ mod tests {
                 .contains("too long")
         );
         let mut s = spec("x");
-        s.client = None;
-        assert!(s.problem(&none).unwrap().starts_with("Choose a client"));
+        s.agent_name = String::new();
+        s.resolve(&[test_repo()], &[test_agent()]);
+        assert!(s.problem(&none).unwrap().starts_with("Choose an agent"));
+        s.agent_name = "nope".into();
+        s.resolve(&[test_repo()], &[test_agent()]);
+        assert!(s.problem(&none).unwrap().starts_with("Unknown agent"));
+        s.agent_name = "claude".into();
         s.project = "nope".into();
-        s.resolve(&[test_repo()]);
+        s.resolve(&[test_repo()], &[test_agent()]);
         assert!(s.problem(&none).unwrap().starts_with("Unknown repository"));
         s.project = "linux-mcp-server".into();
-        s.resolve(&[test_repo()]);
+        s.resolve(&[test_repo()], &[test_agent()]);
         assert_eq!(s.repo, Some(test_repo()));
+        assert_eq!(s.agent, Some(test_agent()));
+        assert_eq!(s.problem(&none), None);
 
         let existing: HashSet<String> = ["mcp-x".to_string()].into();
         assert!(spec("x").problem(&existing).unwrap().contains("exists"));
@@ -268,19 +266,19 @@ mod tests {
                 "tool:node",
                 "tool:uv",
                 "tool:tuicr",
-                "agent:claude",
+                "agent:claude-code",
                 "vm-egress:rhel"
             ]
         );
-        assert_eq!(s.image_name(), "mbox-linux-mcp-server-claude");
-        s.client = Some(Client::Bare);
+        assert_eq!(s.image_name(), "mbox-linux-mcp-server-claude-code");
+        s.no_agent = true;
         s.no_default_features = true;
         s.features = vec!["tool:rust".into()];
         assert_eq!(
             names(&s),
             ["tool:make", "tool:node", "tool:uv", "tool:rust"]
         );
-        assert_eq!(s.image_name(), "mbox-linux-mcp-server-bare");
+        assert_eq!(s.image_name(), "mbox-linux-mcp-server-none");
         s.features = vec!["tool:nope".into()];
         assert!(
             s.problem(&HashSet::new())
@@ -290,23 +288,23 @@ mod tests {
     }
 
     #[test]
-    fn no_repo() {
+    fn no_repo_or_agent() {
         let s = Spec {
             no_repo: true,
+            no_agent: true,
             slug: "inner-test".into(),
-            client: Some(Client::Bare),
             no_default_features: true,
             ..Spec::default()
         };
         assert_eq!(s.problem(&HashSet::new()), None);
         assert_eq!(s.name(), "inner-test");
-        assert_eq!(s.target(), "inner-test");
-        assert_eq!(s.image_name(), "mbox-none-bare");
+        assert_eq!(s.image_name(), "mbox-none-none");
         assert_eq!(s.max_slug(), MAX_NAME_LEN);
+        assert_eq!(s.agent_type(), None);
         assert!(s.features().unwrap().is_empty());
         let without = Spec {
             no_repo: false,
-            ..s
+            ..s.clone()
         };
         assert!(
             without
@@ -314,21 +312,15 @@ mod tests {
                 .unwrap()
                 .contains("--no-repo")
         );
-    }
-
-    #[test]
-    fn targets() {
-        assert_eq!(
-            parse_target("p/t").unwrap(),
-            ("p".to_string(), "t".to_string())
+        let without = Spec {
+            no_agent: false,
+            ..s
+        };
+        assert!(
+            without
+                .problem(&HashSet::new())
+                .unwrap()
+                .contains("--no-agent")
         );
-        assert!(parse_target("pt").is_err());
-    }
-
-    #[test]
-    fn client_cycle() {
-        assert_eq!(Client::Claude.cycle(1), Client::Codex);
-        assert_eq!(Client::Claude.cycle(-1), Client::Bare);
-        assert_eq!(Client::Bare.cycle(1), Client::Claude);
     }
 }
