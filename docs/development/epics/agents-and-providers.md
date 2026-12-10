@@ -122,17 +122,18 @@ subscription login from one sandbox to the next.
   them, and shouldn't), so the last check of each provider type runs on
   the host, by a maintainer.
 
-Not yet verified (to check in the step that needs it):
+Not yet verified when planning, and found out during the work:
 
-- whether OpenShell's built-in provider types already cover the Anthropic
-  and OpenAI keys (so `mbox` needn't ship profiles for them), or whether
-  their endpoints/binaries are wrong for our images;
-- how Claude Code treats `ANTHROPIC_API_KEY` set in the environment on
-  first start (it may ask whether to use the key, which would need
-  answering in `~/.claude.json` ahead of time);
-- which hosts the Claude and ChatGPT subscription logins use (OAuth
-  redirect and token endpoints), and whether Codex's login works without a
-  browser on the same machine (device code).
+- OpenShell (0.1.11) has no built-in provider profiles, so `mbox` ships
+  all three.
+- Claude Code with an Anthropic key in its environment worked on the host
+  with nothing set up ahead of time.
+- The logins' browser steps happen on the host. In the sandbox, Claude
+  Code needs `platform.claude.com` (token exchange and refresh), which it
+  turned out to use with every provider type too. Codex logs in with a
+  device code (`codex login --device-auth`) against `auth.openai.com`, and
+  a ChatGPT login sends requests to `chatgpt.com` instead of
+  `api.openai.com`.
 
 ## Open questions and decisions
 
@@ -213,6 +214,12 @@ _Filed as PR #46_
 Tested in the dev VM up to the agent starting (with a dummy key), and on
 the host with real keys for each provider type.
 
+**Update**: the dev VM can't install the agents (their installers aren't in
+its VM egress, see #50), so it only tested sandboxes without an agent, and
+the in-use checks against a registration edited by hand. The agents were
+tested on the host. The entrypoint's cases got tests of their own, run
+with stub agents, in #55.
+
 ### Step 3 - Subscription logins
 
 _Filed as PR #47_
@@ -225,3 +232,21 @@ no longer requires `--provider`. Documentation describes the login, and
 the exposure from Q5.
 
 Tested on the host with a Claude and a ChatGPT subscription.
+
+**Update**: only Codex needed login policy (`auth.openai.com`,
+`chatgpt.com`); Claude Code's login uses `platform.claude.com`, which
+`agent:claude-code` allows for every provider type. The entrypoint logs
+Codex in with `codex login --device-auth`, since its usual login waits
+for the browser at localhost.
+
+### Follow-ups
+
+Testing on the host turned up three problems with Codex, which predated
+this work, fixed in PR #57: `/var/tmp` wasn't writable (SQLite needs it), the
+profiles didn't allow the installer's real binary under
+`/usr/local/lib/codex` (`/usr/local/bin/codex` links to it), and Codex
+sent its requests from a daemon it downloads into `~/.codex`, now turned
+off with `--no-daemon`.
+
+mbox only imports a provider profile that OpenShell doesn't have, so a
+changed profile has to be updated by hand (#58).
