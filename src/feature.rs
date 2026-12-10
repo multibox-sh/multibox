@@ -372,6 +372,9 @@ filesystem_policy:
     - /var/log
   read_write:
     - /tmp
+    # SQLite puts its temporary files here (Codex's state database needs
+    # them), and other programs expect it to be writable like /tmp.
+    - /var/tmp
     - /dev/null
 
 landlock:
