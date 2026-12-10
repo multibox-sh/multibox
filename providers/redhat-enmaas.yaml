@@ -35,6 +35,6 @@ endpoints:
 binaries:
   - /sandbox/.local/bin/claude
   - /sandbox/.local/share/claude/versions/*
-  - /usr/bin/codex
   - /usr/local/bin/codex
-  - /usr/lib/node_modules/@openai/**
+  # The Codex installer's binary, which /usr/local/bin/codex links to
+  - /usr/local/lib/codex/**
