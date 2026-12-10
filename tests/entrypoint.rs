@@ -206,7 +206,7 @@ fn codex_with_a_provider() {
         assert!(run.success, "{}", run.stderr);
         assert_eq!(
             run.log,
-            "codex --dangerously-bypass-approvals-and-sandbox\n  cwd=\n"
+            "codex --no-daemon --dangerously-bypass-approvals-and-sandbox\n  cwd=\n"
         );
         let config = sandbox.codex_config().unwrap();
         assert!(
@@ -248,7 +248,7 @@ fn codex_login() {
         run.log,
         "codex login status\n  cwd=\n\
          codex login --device-auth\n  cwd=\n\
-         codex --dangerously-bypass-approvals-and-sandbox\n  cwd=\n"
+         codex --no-daemon --dangerously-bypass-approvals-and-sandbox\n  cwd=\n"
     );
     assert_eq!(sandbox.codex_config(), None);
 
@@ -257,7 +257,7 @@ fn codex_login() {
     assert_eq!(
         run.log,
         "codex login status\n  cwd=\n\
-         codex --dangerously-bypass-approvals-and-sandbox resume --last\n  cwd=\n"
+         codex --no-daemon --dangerously-bypass-approvals-and-sandbox resume --last\n  cwd=\n"
     );
 
     // A failed login gets a shell.

@@ -101,7 +101,11 @@ EOF
         else
             ARGS=()
         fi
-        exec codex --dangerously-bypass-approvals-and-sandbox "${ARGS[@]}" "$@"
+        # Without its background daemon: Codex would download it into ~/.codex
+        # and run that copy, apart from the one installed in the image, and
+        # what the daemon is for (remote control, background agents) isn't
+        # useful in a sandbox (https://github.com/openai/codex/issues/41188).
+        exec codex --no-daemon --dangerously-bypass-approvals-and-sandbox "${ARGS[@]}" "$@"
         ;;
     claude-code)
         case "$SBOX_INFERENCE" in
