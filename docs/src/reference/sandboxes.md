@@ -126,6 +126,11 @@ you attach while the menu is showing, press a key that isn't a choice to see it 
 The sandbox runs until it's stopped (`openshell sandbox stop <name>`) or deleted; starting
 it again with `openshell sandbox start <name>` continues the agent's previous conversation.
 
+Don't suspend the agent with Ctrl-Z: OpenShell doesn't let programs in a sandbox signal a
+process group ([openshell#5148](https://github.com/ai-openshell/openshell/issues/5148)),
+which suspending and resuming need, so the agent hangs instead. If it happens, press Ctrl-C
+to end the agent, then continue the conversation from the menu.
+
 ## Deleting a sandbox
 
 Delete a sandbox with `openshell sandbox delete <name>`. The [daemon](daemon.md) then
