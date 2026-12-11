@@ -38,6 +38,7 @@ The catalog of features is built into `mbox`:
 | `tool:tuicr`                | yes     | [`tuicr`](https://tuicr.dev), for reviewing the agent's changes                              |
 | `agent:claude-code`         |         | Claude Code, with access to the hosts it uses                                                              |
 | `agent:codex`               |         | Codex                                                                                                      |
+| `docs:agents`               |         | Read Codex and Claude Code documentation                                                                   |
 | `vm-egress:rhel`            | yes     | VMs can reach Red Hat registration (`subscription.rhsm.redhat.com`) and the RHEL CDN (`cdn.redhat.com`)    |
 | `vm-egress:crates.io`       |         | VMs can reach crates.io                                                                                    |
 | `vm-egress:fedora-registry` |         | VMs can reach Fedora's container registry (`registry.fedoraproject.org`)                                   |
@@ -59,6 +60,23 @@ The order in which features are listed doesn't matter.
 Every sandbox, whatever its features, has `git` and `gh` with access to its repository on
 GitHub, the in-sandbox `mbox` client for managing its VMs, `ssh`, and `gvproxy`
 (which networks its VMs).
+
+## Agent documentation
+
+Add `docs:agents` to the repository's features or pass
+`--feature docs:agents` when creating a sandbox. The feature allows programs
+in the sandbox to send HTTPS `GET` and `HEAD` requests under `/docs/` on
+`learn.chatgpt.com` and `code.claude.com`.
+
+```sh
+curl -fsS 'https://learn.chatgpt.com/docs/developer-commands.md?surface=cli'
+curl -fsS https://learn.chatgpt.com/docs/auth.md
+curl -fsS https://code.claude.com/docs/en/cli-reference.md
+curl -fsS https://code.claude.com/docs/en/authentication.md
+```
+
+Each host provides a Markdown index at `/docs/llms.txt`. With this feature
+enabled, the sandbox's `AGENTS.md` or `CLAUDE.md` links to both indexes.
 
 ## VM egress
 
