@@ -36,7 +36,7 @@ pub fn main() -> i32 {
         Command::Daemon(cmd) => (commands::daemon(cmd), false),
         Command::Config(cmd) => (commands::config(cmd), false),
         Command::Select(args) => (commands::select(args), true),
-        Command::Connect(args) => (commands::connect(args), false),
+        Command::Connect(args) => (commands::connect(args), args.hold_on_error),
         Command::Feature(cli::FeatureCommand::List) => {
             feature::list();
             (Ok(0), false)

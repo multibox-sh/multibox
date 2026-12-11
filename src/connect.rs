@@ -72,9 +72,18 @@ pub fn connect(
     Err(err).with_context(|| format!("Failed to run {}", args[0].to_string_lossy()))
 }
 
-/// `mbox connect --shell` for sandbox `name`, run with `mbox`.
+/// `mbox connect --shell` for sandbox `name`, run with `mbox`, in a
+/// window that closes when it exits.
 pub fn sandbox_shell_argv(mbox: &Path, name: &str) -> Argv {
-    argv![mbox, "connect", "--shell", "--sandbox", "--", name]
+    argv![
+        mbox,
+        "connect",
+        "--shell",
+        "--sandbox",
+        "--hold-on-error",
+        "--",
+        name
+    ]
 }
 
 /// The box `name` refers to, given the sandboxes and the VMs' (slug, owner).
@@ -264,7 +273,7 @@ mod tests {
     fn shell_args() {
         assert_eq!(
             display(&sandbox_shell_argv(Path::new("mbox"), "-sb")),
-            "mbox connect --shell --sandbox -- -sb"
+            "mbox connect --shell --sandbox --hold-on-error -- -sb"
         );
     }
 

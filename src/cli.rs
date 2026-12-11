@@ -230,6 +230,10 @@ pub struct ConnectArgs {
     /// <NAME> is a VM (when a sandbox has the same name)
     #[arg(long)]
     pub vm: bool,
+    /// Internal: on an error, wait for Enter before exiting (for terminal
+    /// windows that close when the command exits)
+    #[arg(long, hide = true)]
+    pub hold_on_error: bool,
     /// A sandbox, a VM, or a sandbox's VM (<vm>.<sandbox>, as 'mbox list'
     /// shows it)
     pub name: String,
