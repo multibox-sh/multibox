@@ -32,6 +32,7 @@ The catalog of features is built into `mbox`:
 | `tool:baseutils`            | yes     | `jq`, `python3`, `diffutils`, and `less`                                                                   |
 | `tool:make`                 |         | `make`                                                                                                     |
 | `tool:rsync`                |         | `rsync`                                                                                                    |
+| `tool:shellcheck`           |         | ShellCheck, for linting shell scripts                                                                      |
 | `tool:node`                 |         | Node.js 24, with access to the npm registry                                                                |
 | `tool:uv`                   |         | Python and `uv`, with access to PyPI, Python downloads, and `uv`'s Python builds on GitHub                 |
 | `tool:rust`                 |         | Rust (Fedora's `cargo`, `rustc`, `clippy`, `rustfmt`), with access to crates.io                            |

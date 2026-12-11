@@ -69,6 +69,12 @@ pub const FEATURES: &[Feature] = &[
         ..NONE
     },
     Feature {
+        name: "tool:shellcheck",
+        description: "ShellCheck",
+        packages: &["ShellCheck"],
+        ..NONE
+    },
+    Feature {
         name: "tool:node",
         description: "Node.js 24, with access to the npm registry",
         packages: &["nodejs24"],
