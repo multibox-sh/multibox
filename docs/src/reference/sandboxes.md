@@ -122,6 +122,13 @@ A sandbox created with `--no-agent` runs a shell instead of an agent.
 attaches to the agent, and `mbox connect --shell <name>`
 (`openshell sandbox exec -n <name> -- /bin/bash`) runs a shell in the sandbox. Ctrl-D (or
 Ctrl-P Ctrl-Q) detaches from the agent, leaving it running.
+In the kitty windows [`mbox select`](#select) opens, a detach attaches again
+([`--reconnect`](cli-overview.md#connect)); close the window to leave.
+
+> [!NOTE]
+> After Ctrl-D in the menu's shell, a reconnect can leave stray text on the shell's command
+> line: the terminal's answers to queries replayed from the agent's earlier output
+> ([#65](https://github.com/multibox-sh/multibox/issues/65)).
 
 Exiting the agent doesn't stop the sandbox: a menu offers to continue the conversation,
 start a new one (e.g. when the old one can't be continued), or start a shell, which comes

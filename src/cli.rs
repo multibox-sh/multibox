@@ -224,6 +224,10 @@ pub struct ConnectArgs {
     /// Run a new shell in the sandbox, or ssh to the VM
     #[arg(long)]
     pub shell: bool,
+    /// Attach to the agent again after a detach, while the sandbox is Ready
+    /// (for terminal windows that close when the attach ends)
+    #[arg(long, conflicts_with_all = ["shell", "vm"])]
+    pub reconnect: bool,
     /// <NAME> is a sandbox (when a VM has the same name)
     #[arg(long, conflicts_with = "vm")]
     pub sandbox: bool,

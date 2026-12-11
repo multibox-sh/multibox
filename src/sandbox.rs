@@ -11,6 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::agent::AgentType;
 use crate::argv;
 use crate::config::Config;
+use crate::connect;
 use crate::daemon::protocol::DAEMON_PORT;
 use crate::daemon::registry;
 use crate::exec::{Argv, command, echo, find_exe, hold, mbox_exe, run};
@@ -295,13 +296,19 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     let (o, n) = (openshell.clone(), spec.name());
     std::thread::spawn(move || add_shell_when_ready(o, kitten, n, window_id));
 
+    let start = Instant::now();
     let status = command(&args).status().context("Failed to run openshell")?;
-    let rc = status.code().unwrap_or(1);
-    if rc != 0 {
-        eprintln!("mbox: openshell sandbox create exited with status {rc}");
+    let attached = connect::Attached::new(status, start.elapsed());
+    if attached.code != 0 {
+        eprintln!(
+            "mbox: openshell sandbox create exited with status {}",
+            attached.code
+        );
         hold();
+        return Ok(attached.code);
     }
-    Ok(rc)
+    // A detach exits 0, and would close the window.
+    connect::keep_attached(&openshell, &spec.name(), Some(attached))
 }
 
 #[cfg(test)]

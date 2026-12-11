@@ -1,12 +1,15 @@
 //! `mbox connect`: an interactive session in a sandbox or VM.
 
-use std::os::unix::process::CommandExt;
+use std::io::IsTerminal;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
 use crate::argv;
-use crate::exec::{Argv, command, find_exe, mbox_exe, quote};
+use crate::exec::{Argv, command, find_exe, hold, mbox_exe, quote};
 use crate::openshell::{self, Sandbox, list_sandboxes};
 use crate::paths::Dirs;
 use crate::vm::{self, Owner};
@@ -39,12 +42,14 @@ enum Target {
     },
 }
 
-/// Connect to `name`; only returns on error.
+/// Connect to `name`. Without `reconnect`, this only returns on error;
+/// with it, it returns the exit status once it stops reconnecting.
 pub fn connect(
     dirs: &Dirs,
     name: &str,
     kind: Option<Kind>,
     session: Option<Session>,
+    reconnect: bool,
 ) -> Result<i32> {
     let vms: Vec<(String, Option<Owner>)> = if kind == Some(Kind::Sandbox) {
         vec![]
@@ -63,6 +68,12 @@ pub fn connect(
         (_, _, openshell) => list_sandboxes(&openshell?)?,
     };
     let target = resolve(name, kind, &sandboxes, &vms)?;
+    if reconnect {
+        let (Target::Sandbox(name), None | Some(Session::Agent)) = (&target, session) else {
+            bail!("--reconnect is only for attaching to a sandbox's agent");
+        };
+        return keep_attached(&find_exe("openshell")?, name, None);
+    }
     let find = |name: &str| match name {
         "mbox" => mbox_exe(),
         _ => find_exe(name),
@@ -70,6 +81,132 @@ pub fn connect(
     let args = session_argv(&target, session, find)?;
     let err = command(&args).exec();
     Err(err).with_context(|| format!("Failed to run {}", args[0].to_string_lossy()))
+}
+
+/// An attach to a sandbox that has ended.
+pub struct Attached {
+    /// The exit status (128 + the signal, for a signal).
+    pub code: i32,
+    pub lasted: Duration,
+}
+
+impl Attached {
+    pub fn new(status: ExitStatus, lasted: Duration) -> Attached {
+        let code = status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+        Attached { code, lasted }
+    }
+}
+
+/// Attaches ending within `QUICK_ATTACH`, `MAX_QUICK_ATTACHES` times in a
+/// row, stop the reconnecting, so that it can't spin.
+const QUICK_ATTACH: Duration = Duration::from_secs(1);
+const MAX_QUICK_ATTACHES: u32 = 3;
+
+/// What to do after an attach.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Exit(i32),
+    /// Reconnect, if the terminal and the sandbox are still there.
+    Reconnect,
+    TooQuick,
+}
+
+/// What to do after `attached`; `quick` counts the quick attaches in a row.
+fn next(attached: &Attached, quick: &mut u32) -> Next {
+    // A detach exits 0. Anything else (the main process exiting, a signal,
+    // or openshell giving up on a lost connection) ends the loop.
+    if attached.code != 0 {
+        return Next::Exit(attached.code);
+    }
+    *quick = if attached.lasted < QUICK_ATTACH {
+        *quick + 1
+    } else {
+        0
+    };
+    if *quick >= MAX_QUICK_ATTACHES {
+        Next::TooQuick
+    } else {
+        Next::Reconnect
+    }
+}
+
+/// Attach the terminal to sandbox `name`'s main process, and attach again
+/// after each detach, while the sandbox is Ready: for a terminal window
+/// that closes when the attach ends, where Ctrl-D (which OpenShell takes
+/// for a detach) would otherwise close it. `first` is an attach that has
+/// already ended (an attached `sandbox create`), if any. Returns the exit
+/// status of the last attach.
+///
+/// Closing the window hangs up the terminal, and the kernel sends SIGHUP to
+/// mbox and openshell, which end them: mbox must never handle or ignore
+/// SIGHUP, or this would go on running without a terminal.
+pub fn keep_attached(openshell: &Path, name: &str, first: Option<Attached>) -> Result<i32> {
+    let attach = || -> Result<Attached> {
+        let start = Instant::now();
+        let status = command(&openshell::connect_argv(openshell, name))
+            .status()
+            .context("Failed to run openshell")?;
+        Ok(Attached::new(status, start.elapsed()))
+    };
+    let mut by_connect = first.is_none();
+    let mut attached = match first {
+        Some(a) => a,
+        None => attach()?,
+    };
+    let mut quick = 0;
+    loop {
+        match next(&attached, &mut quick) {
+            Next::Exit(code) => {
+                if by_connect {
+                    eprintln!("mbox: openshell sandbox connect exited with status {code}");
+                    hold();
+                }
+                return Ok(code);
+            }
+            Next::TooQuick => bail!("Attaching to sandbox '{name}' keeps ending at once"),
+            Next::Reconnect => {}
+        }
+        if !in_foreground() {
+            return Ok(0);
+        }
+        let phase = list_sandboxes(openshell)?
+            .into_iter()
+            .find(|s| s.name == name)
+            .map(|s| s.phase);
+        match phase.as_deref() {
+            Some("Ready") => {}
+            Some(phase) => bail!("Sandbox '{name}' is {phase}"),
+            None => bail!("Sandbox '{name}' no longer exists"),
+        }
+        // The attach's replay of recent output usually draws over this at
+        // once, but it says what's going on when reconnecting is slow.
+        eprintln!("Detached; reconnecting (close the window to leave)");
+        attached = attach()?;
+        by_connect = true;
+    }
+}
+
+/// Whether stdin is still a terminal, with this process in its foreground
+/// (it isn't once the terminal is hung up, or when backgrounded by a shell).
+fn in_foreground() -> bool {
+    let stdin = std::io::stdin();
+    stdin.is_terminal()
+        && rustix::termios::tcgetpgrp(&stdin).is_ok_and(|pgrp| pgrp == rustix::process::getpgrp())
+}
+
+/// `mbox connect --agent --reconnect` for sandbox `name`, run with `mbox`.
+pub fn sandbox_agent_argv(mbox: &Path, name: &str) -> Argv {
+    argv![
+        mbox,
+        "connect",
+        "--agent",
+        "--reconnect",
+        "--sandbox",
+        "--",
+        name
+    ]
 }
 
 /// `mbox connect --shell` for sandbox `name`, run with `mbox`, in a
@@ -270,7 +407,36 @@ mod tests {
     }
 
     #[test]
+    fn reconnecting() {
+        let (long, short) = (Duration::from_secs(60), Duration::from_millis(100));
+        let attached = |code, lasted| Attached { code, lasted };
+        let mut quick = 0;
+        assert_eq!(next(&attached(0, long), &mut quick), Next::Reconnect);
+        assert_eq!(next(&attached(130, long), &mut quick), Next::Exit(130));
+        assert_eq!(next(&attached(255, short), &mut quick), Next::Exit(255));
+        // Quick attaches stop it only when they come in a row.
+        assert_eq!(next(&attached(0, short), &mut quick), Next::Reconnect);
+        assert_eq!(next(&attached(0, short), &mut quick), Next::Reconnect);
+        assert_eq!(next(&attached(0, long), &mut quick), Next::Reconnect);
+        assert_eq!(next(&attached(0, short), &mut quick), Next::Reconnect);
+        assert_eq!(next(&attached(0, short), &mut quick), Next::Reconnect);
+        assert_eq!(next(&attached(0, short), &mut quick), Next::TooQuick);
+    }
+
+    #[test]
+    fn exit_codes() {
+        let code = |raw| Attached::new(ExitStatus::from_raw(raw), Duration::ZERO).code;
+        assert_eq!(code(0), 0);
+        assert_eq!(code(255 << 8), 255);
+        assert_eq!(code(1), 129); // SIGHUP
+    }
+
+    #[test]
     fn shell_args() {
+        assert_eq!(
+            display(&sandbox_agent_argv(Path::new("mbox"), "sb")),
+            "mbox connect --agent --reconnect --sandbox -- sb"
+        );
         assert_eq!(
             display(&sandbox_shell_argv(Path::new("mbox"), "-sb")),
             "mbox connect --shell --sandbox --hold-on-error -- -sb"

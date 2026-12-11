@@ -17,7 +17,7 @@ use crate::exec::{Argv, find_exe, mbox_exe};
 use crate::feature;
 use crate::image::ensure_image;
 use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
-use crate::openshell::{self, list_sandboxes};
+use crate::openshell::list_sandboxes;
 use crate::paths::Dirs;
 use crate::project::Spec;
 use crate::sandbox::{Attach, create_sandbox, existing_names};
@@ -50,7 +50,7 @@ pub fn select(_args: &SelectArgs) -> Result<i32> {
                 .or_else(|| windows_by_var(&windows, SHELL_VAR).get(&name).copied());
             match existing {
                 Some(id) => kitty.focus_window(id)?,
-                None => open_sandbox(&kitty, &openshell, &name)?,
+                None => open_sandbox(&kitty, &name)?,
             }
         }
     }
@@ -69,21 +69,31 @@ pub fn connect(args: &ConnectArgs) -> Result<i32> {
         (_, true) => Some(Session::Shell),
         _ => None,
     };
-    crate::connect::connect(&Dirs::from_env()?, &args.name, kind, session)
+    crate::connect::connect(
+        &Dirs::from_env()?,
+        &args.name,
+        kind,
+        session,
+        args.reconnect,
+    )
 }
 
 /// Open a new OS window connected to sandbox `name`, with a shell window
 /// beside it.
-fn open_sandbox(kitty: &Kitty, openshell: &std::path::Path, name: &str) -> Result<()> {
-    let connect_id =
-        kitty.launch_os_window(CONNECT_VAR, name, &openshell::connect_argv(openshell, name))?;
+fn open_sandbox(kitty: &Kitty, name: &str) -> Result<()> {
+    let mbox = mbox_exe()?;
+    let connect_id = kitty.launch_os_window(
+        CONNECT_VAR,
+        name,
+        &crate::connect::sandbox_agent_argv(&mbox, name),
+    )?;
     let tab = format!("window_id:{connect_id}");
     kitty.set_layouts(&tab)?;
     kitty.launch_window(
         &tab,
         SHELL_VAR,
         name,
-        &crate::connect::sandbox_shell_argv(&mbox_exe()?, name),
+        &crate::connect::sandbox_shell_argv(&mbox, name),
     )?;
     kitty.focus_window(&connect_id)
 }
