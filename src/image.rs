@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn writes_context() {
         let dir = tempfile::tempdir().unwrap();
-        let features = feature::resolve(&["tool:less"]).unwrap();
+        let features = feature::resolve(&["tool:baseutils"]).unwrap();
         write_context(dir.path(), &context(&features, Some("https://m.example/f"))).unwrap();
         let ep = std::fs::metadata(dir.path().join("entrypoint.sh")).unwrap();
         use std::os::unix::fs::PermissionsExt;

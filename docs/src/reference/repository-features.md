@@ -29,7 +29,7 @@ The catalog of features is built into `mbox`:
 
 | Feature                     | Default | Provides                                                                                                   |
 | --------------------------- | ------- | ---------------------------------------------------------------------------------------------------------- |
-| `tool:less`                 | yes     | `less`                                                                                                     |
+| `tool:baseutils`            | yes     | `jq`, `python3`, `diffutils`, and `less`                                                                   |
 | `tool:make`                 |         | `make`                                                                                                     |
 | `tool:rsync`                |         | `rsync`                                                                                                    |
 | `tool:node`                 |         | Node.js 24, with access to the npm registry                                                                |
