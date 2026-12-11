@@ -36,7 +36,8 @@ die() {
 }
 
 [ "$(id -un)" = mbox ] || die "run this as the VM's 'mbox' user"
-# shellcheck disable=SC1091
+# Read the guest’s OS metadata at runtime.
+# shellcheck source=/dev/null
 . /etc/os-release
 [ "$ID" = fedora ] || die "this is for Fedora VMs (this is $PRETTY_NAME)"
 
