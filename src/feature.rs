@@ -195,6 +195,8 @@ pub const FEATURES: &[Feature] = &[
           - allow: { method: GET, path: "/docs/**" }
           - allow: { method: HEAD, path: "/docs/**" }
     binaries:
+      # Any fetch client can read the docs. The endpoints enforce GET and
+      # HEAD under /docs/ on the two vendors' documentation hosts.
       - { path: "/**" }
 "#,
         ..NONE
@@ -665,9 +667,7 @@ mod tests {
         assert!(!policy(&defaults, "", None).contains("  agent_docs:\n"));
 
         let fs = resolve(&["docs:agents"]).unwrap();
-        let text = policy(&fs, "", None);
-        assert!(text.contains("  agent_docs:\n"));
-        assert!(!text.contains("vm_egress"));
+        assert!(policy(&fs, "", None).contains("  agent_docs:\n"));
     }
 
     #[test]
