@@ -39,7 +39,7 @@ mbox vmimage import --take fedora-45 ~/Downloads/Fedora-Cloud-Base-Generic-45-1.
 mbox config set fedora.mirror https://dl.fedoraproject.org/pub/fedora/linux
 # Add the repository; use your fork's URL if you can't push to multibox-sh/multibox
 mbox repo add multibox https://github.com/multibox-sh/multibox --prefix=mb \
-    --feature tool:rust --feature tool:rsync --feature docs:agents \
+    --feature tool:rust --feature tool:rsync --feature tool:shellcheck --feature docs:agents \
     --feature vm-egress:fedora-mirror --feature vm-egress:fedora-registry \
     --feature vm-egress:crates.io --feature vm-egress:openshell
 # Give its sandboxes enough VM memory for the dev VM

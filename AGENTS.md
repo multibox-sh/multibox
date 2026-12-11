@@ -36,6 +36,7 @@ milestone.
 What CI runs; all must pass:
 
 ```sh
+git ls-files -z -- '*.sh' | xargs -0 shellcheck --
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test

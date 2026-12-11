@@ -14,7 +14,8 @@ if [ "${1:-}" = --no-resume ] ; then
     shift
 fi
 
-# shellcheck disable=SC1091
+# Source the sandbox user’s Bash configuration at runtime.
+# shellcheck source=/dev/null
 . "$HOME/.bashrc"
 
 RESUMING=false
