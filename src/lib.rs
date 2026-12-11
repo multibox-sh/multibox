@@ -4,6 +4,7 @@ pub mod agent;
 pub mod cli;
 pub mod commands;
 pub mod config;
+pub mod connect;
 pub mod daemon;
 pub mod exec;
 pub mod feature;
@@ -35,6 +36,7 @@ pub fn main() -> i32 {
         Command::Daemon(cmd) => (commands::daemon(cmd), false),
         Command::Config(cmd) => (commands::config(cmd), false),
         Command::Select(args) => (commands::select(args), true),
+        Command::Connect(args) => (commands::connect(args), false),
         Command::Feature(cli::FeatureCommand::List) => {
             feature::list();
             (Ok(0), false)

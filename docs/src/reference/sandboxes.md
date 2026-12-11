@@ -34,7 +34,7 @@ mbox sandbox create (-a <AGENT> | --no-agent) (-r <REPO> | --no-repo) [OPTIONS] 
 | `-i, --interactive`     | Fill in the details in a form                                                                         |
 | `--feature <FEATURE>`   | Add a feature to the sandbox's image and policy (see [`mbox feature list`](repository-features.md#feature-list); repeatable) |
 | `--no-default-features` | Leave out the [default features](repository-features.md#available-features)                          |
-| `-d, --detach`          | Don't attach to the sandbox once it's created; connect later with `openshell sandbox connect <name>`  |
+| `-d, --detach`          | Don't attach to the sandbox once it's created; connect later with [`mbox connect <name>`](cli-overview.md#connect)          |
 
 Unless `-i` is given, the task is required, and so are `-a <agent>` or `--no-agent`, and
 `-r <repo>` or `--no-repo`, so that a sandbox without an agent or a repository isn't created
@@ -116,10 +116,12 @@ empty directory.
 
 A sandbox created with `--no-agent` runs a shell instead of an agent.
 
-`openshell sandbox connect <name>` attaches to the agent, and
-`openshell sandbox exec -n <name> -- /bin/bash` runs a shell in the sandbox. Ctrl-D (or
-Ctrl-P Ctrl-Q) detaches from `openshell sandbox connect`, leaving the agent running:
-OpenShell doesn't pass Ctrl-D on.
+## Connecting {#connecting}
+
+[`mbox connect <name>`](cli-overview.md#connect) (`openshell sandbox connect <name>`)
+attaches to the agent, and `mbox connect --shell <name>`
+(`openshell sandbox exec -n <name> -- /bin/bash`) runs a shell in the sandbox. Ctrl-D (or
+Ctrl-P Ctrl-Q) detaches from the agent, leaving it running.
 
 Exiting the agent doesn't stop the sandbox: a menu offers to continue the conversation,
 start a new one (e.g. when the old one can't be continued), or start a shell, which comes

@@ -280,7 +280,7 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     if attach == Attach::Detach {
         let status = command(&args).status().context("Failed to run openshell")?;
         if status.success() {
-            println!("Connect with: openshell sandbox connect {}", spec.name());
+            println!("Connect with: mbox connect {}", spec.name());
         }
         return Ok(status.code().unwrap_or(1));
     }

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::argv;
 use crate::cli::{
-    AgentArgs, AgentCommand, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs,
+    AgentArgs, AgentCommand, ConfigCommand, ConnectArgs, CreateArgs, DaemonCommand, FeatureArgs,
     ProviderCommand, RepoArgs, RepoCommand, SelectArgs, VmCommand, VmimageCommand,
 };
 use crate::config::Config;
@@ -55,6 +55,21 @@ pub fn select(_args: &SelectArgs) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+pub fn connect(args: &ConnectArgs) -> Result<i32> {
+    use crate::connect::{Kind, Session};
+    let kind = match (args.sandbox, args.vm) {
+        (true, _) => Some(Kind::Sandbox),
+        (_, true) => Some(Kind::Vm),
+        _ => None,
+    };
+    let session = match (args.agent, args.shell) {
+        (true, _) => Some(Session::Agent),
+        (_, true) => Some(Session::Shell),
+        _ => None,
+    };
+    crate::connect::connect(&Dirs::from_env()?, &args.name, kind, session)
 }
 
 /// Open a new OS window connected to sandbox `name`, with a shell window
