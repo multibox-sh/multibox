@@ -111,20 +111,20 @@ The agent is set up to use its [inference provider](providers.md), whose key Ope
 to the agent's requests: the key itself isn't in the sandbox. An agent without a provider
 asks you to [log in](agents.md#logins) the first time it starts.
 
-If the sandbox is restarted, the agent's previous conversation is continued.
-
 A sandbox created with `--no-repo` has no repository and no GitHub token, and starts in an
 empty directory.
 
 A sandbox created with `--no-agent` runs a shell instead of an agent.
 
-`openshell sandbox connect <name>` attaches to the agent, and
+`openshell sandbox connect <name>` attaches to the agent (detach with Ctrl-P Ctrl-Q), and
 `openshell sandbox exec -n <name> -- /bin/bash` runs a shell in the sandbox.
 
-To start a new conversation with the agent instead of continuing the previous one (e.g.
-when it can't be continued), run `/usr/local/bin/entrypoint.sh --no-resume` from a shell
-in the sandbox. It starts the agent in the repository with the sandbox's settings, as when
-the sandbox starts; other arguments are passed to the agent.
+Exiting the agent doesn't stop the sandbox: a menu offers to continue the conversation,
+start a new one (e.g. when the old one can't be continued), or start a shell, which comes
+back to the menu when it exits. Without an agent, exiting the shell offers a new one. If
+you attach while the menu is showing, press a key that isn't a choice to see it again.
+The sandbox runs until it's stopped (`openshell sandbox stop <name>`) or deleted; starting
+it again with `openshell sandbox start <name>` continues the agent's previous conversation.
 
 ## Deleting a sandbox
 
