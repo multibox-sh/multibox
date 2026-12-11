@@ -175,6 +175,31 @@ pub const FEATURES: &[Feature] = &[
         ..NONE
     },
     Feature {
+        name: "docs:agents",
+        description: "Read Codex and Claude Code documentation",
+        policy: r#"  agent_docs:
+    name: agent-docs
+    endpoints:
+      - host: code.claude.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/docs/**" }
+          - allow: { method: HEAD, path: "/docs/**" }
+      - host: learn.chatgpt.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/docs/**" }
+          - allow: { method: HEAD, path: "/docs/**" }
+    binaries:
+      - { path: "/**" }
+"#,
+        ..NONE
+    },
+    Feature {
         name: "vm-egress:rhel",
         description: "VMs: Red Hat registration and the RHEL CDN",
         vm_egress: &["subscription.rhsm.redhat.com", "cdn.redhat.com"],
@@ -326,7 +351,7 @@ pub fn containerfile(features: &[&Feature], mirror: bool) -> String {
 
 const INSTRUCTIONS: &str = include_str!("../containers/sandbox/instructions.md");
 
-/// The agents' instructions, with what the sandbox's VMs may reach.
+/// The agents' instructions, with the sandbox's documentation access and VM egress.
 pub fn instructions(features: &[&Feature], mirror_host: Option<&str>) -> String {
     let mut egress: Vec<String> = features
         .iter()
@@ -349,9 +374,19 @@ pub fn instructions(features: &[&Feature], mirror_host: Option<&str>) -> String 
     } else {
         ""
     };
-    INSTRUCTIONS
+    let mut text = INSTRUCTIONS
         .replace("{{VM_EGRESS}}", &egress.join("\n"))
-        .replace("{{FEDORA_IMAGES}}", fedora)
+        .replace("{{FEDORA_IMAGES}}", fedora);
+    if features.iter().any(|f| f.name == "docs:agents") {
+        text.push_str(
+            "\n# Coding agent documentation\n\n\
+             Use `curl -fsS` to fetch the Markdown indexes for Codex and Claude Code.\n\
+             They link to the CLI, authentication, and configuration guides.\n\n\
+             - Codex: https://learn.chatgpt.com/docs/llms.txt\n\
+             - Claude Code: https://code.claude.com/docs/llms.txt\n",
+        );
+    }
+    text
 }
 
 /// The policy's fixed part: filesystem and process settings, and the
@@ -597,6 +632,10 @@ mod tests {
         let none = instructions(&[], None);
         assert!(none.contains("have no network access"));
         assert!(!none.contains("{{"));
+        assert!(!none.contains("/docs/llms.txt"));
+        let docs = instructions(&resolve(&["docs:agents"]).unwrap(), None);
+        assert!(docs.contains("https://learn.chatgpt.com/docs/llms.txt"));
+        assert!(docs.contains("https://code.claude.com/docs/llms.txt"));
         assert!(containerfile(&fs, false).contains("/sandbox/.claude/CLAUDE.md"));
         assert!(!containerfile(&[], false).contains("instructions.md"));
     }
@@ -618,6 +657,17 @@ mod tests {
         let text = policy(&fs, login, None);
         assert!(text.contains("host: chatgpt.com"), "{text}");
         assert!(text.find("codex_login:").unwrap() > text.find("claude_code:").unwrap());
+    }
+
+    #[test]
+    fn agent_docs_are_opt_in() {
+        let defaults = resolve(DEFAULT_FEATURES).unwrap();
+        assert!(!policy(&defaults, "", None).contains("  agent_docs:\n"));
+
+        let fs = resolve(&["docs:agents"]).unwrap();
+        let text = policy(&fs, "", None);
+        assert!(text.contains("  agent_docs:\n"));
+        assert!(!text.contains("vm_egress"));
     }
 
     #[test]
