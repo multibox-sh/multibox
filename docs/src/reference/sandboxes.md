@@ -116,13 +116,16 @@ empty directory.
 
 A sandbox created with `--no-agent` runs a shell instead of an agent.
 
-`openshell sandbox connect <name>` attaches to the agent (detach with Ctrl-P Ctrl-Q), and
-`openshell sandbox exec -n <name> -- /bin/bash` runs a shell in the sandbox.
+`openshell sandbox connect <name>` attaches to the agent, and
+`openshell sandbox exec -n <name> -- /bin/bash` runs a shell in the sandbox. Ctrl-D (or
+Ctrl-P Ctrl-Q) detaches from `openshell sandbox connect`, leaving the agent running:
+OpenShell doesn't pass Ctrl-D on.
 
 Exiting the agent doesn't stop the sandbox: a menu offers to continue the conversation,
 start a new one (e.g. when the old one can't be continued), or start a shell, which comes
-back to the menu when it exits. Without an agent, exiting the shell offers a new one. If
-you attach while the menu is showing, press a key that isn't a choice to see it again.
+back to the menu when you type `exit` (Ctrl-D detaches instead). Without an agent, exiting
+the shell offers a new one. If you attach while the menu is showing, press a key that isn't
+a choice to see it again.
 The sandbox runs until it's stopped (`openshell sandbox stop <name>`) or deleted; starting
 it again with `openshell sandbox start <name>` continues the agent's previous conversation.
 

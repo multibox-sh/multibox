@@ -168,30 +168,67 @@ start_agent() {
     "${AGENT[@]}" "${args[@]}" "$@" || true
 }
 
-# Read a key into $KEY (empty for Enter). The end of the input, which only
-# happens without a terminal (mbox always gives the sandbox one), exits.
-read_key() {
-    local rc=0
-    KEY=
-    read -r -n1 KEY || rc=$?
-    if [ "$rc" = 1 ] ; then
-        exit 0
-    elif [ "$rc" != 0 ] ; then
-        # Interrupted (Ctrl-C): no key.
-        KEY=$'\e'
-    elif [ -n "$KEY" ] ; then
-        echo 1>&2
-    fi
+# Skip the rest of an escape sequence, after its ESC, such as a terminal's
+# reply to a query. When someone attaches, OpenShell replays recent output,
+# including the agent's queries, and the terminal answers them again: the
+# replies' letters mustn't be taken as choices in the menu.
+skip_escape() {
+    local c
+    read -r -s -n1 -t 0.1 c || return 0
+    case "$c" in
+        "[")
+            # CSI: parameters, then a final byte
+            while read -r -s -n1 -t 0.1 c ; do
+                case "$c" in [@-~]) return ;; esac
+            done
+            ;;
+        "]"|P|_|^|X)
+            # OSC, DCS, APC, PM or SOS: a string, ended by ST (ESC \) or BEL
+            while read -r -s -n1 -t 0.1 c ; do
+                case "$c" in
+                    $'\a') return ;;
+                    $'\e') read -r -s -n1 -t 0.1 c ; return ;;
+                esac
+            done
+            ;;
+    esac
 }
 
-KEEPS_RUNNING="The sandbox keeps running: detach with Ctrl-P Ctrl-Q, or stop it from the host."
+# Read a key into $KEY (empty for Enter), skipping escape sequences. The end
+# of the input, which only happens without a terminal (mbox always gives the
+# sandbox one), exits.
+read_key() {
+    local rc
+    while true ; do
+        rc=0
+        KEY=
+        read -r -s -n1 KEY || rc=$?
+        if [ "$rc" = 1 ] ; then
+            exit 0
+        elif [ "$rc" != 0 ] ; then
+            # Interrupted (Ctrl-C): not a choice.
+            KEY=$'\x03'
+            return
+        elif [ "$KEY" = $'\e' ] ; then
+            skip_escape
+            continue
+        fi
+        # Not echoed as it was typed, so that escape sequences aren't either.
+        echo "${KEY//[![:print:]]/}" 1>&2
+        return
+    done
+}
+
+# In an attachment (openshell sandbox connect), OpenShell takes Ctrl-D, as
+# well as Ctrl-P Ctrl-Q, to detach: it never reaches a shell here.
+KEEPS_RUNNING="The sandbox keeps running: detach with Ctrl-D, or stop it from the host."
 
 if [ ${#AGENT[@]} = 0 ] ; then
     /bin/bash "$@" || true
     while true ; do
         echo 1>&2
         echo "The shell exited. $KEEPS_RUNNING" 1>&2
-        echo "Press Enter to start a new shell." 1>&2
+        echo "Press Enter to start a new shell (type exit to leave it)." 1>&2
         read_key
         if [ -z "$KEY" ] ; then
             /bin/bash || true
@@ -210,7 +247,7 @@ while true ; do
 $AGENT_NAME exited. $KEEPS_RUNNING
   [c] Continue the conversation (Enter)
   [n] Start a new conversation
-  [s] Start a shell (exit it to come back here)
+  [s] Start a shell (type exit to come back here)
 EOF
     read_key
     case "$KEY" in

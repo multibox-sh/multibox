@@ -230,6 +230,28 @@ fn claude_code() {
 }
 
 #[test]
+fn menu_skips_escape_sequences() {
+    let sandbox = Sandbox::new();
+    let env = [("SBOX_AGENT", "claude-code")];
+    // A terminal's replies to the agent's queries (as kitty sends them when
+    // OpenShell replays the output on attaching), which hold letters that
+    // are choices, then n.
+    let replies = "\x1bP>|kitty(0.51.0)\x1b\\\x1b[?0u\
+                   \x1b]7501;?:states=idle,working,done:kinds=permission,question\x1b\\\
+                   \x1b[?62;52;c\x1b[?2026;2$y\x1b_Gi=31;OK\x1b\\\x1b[6;20;9t\
+                   \x1b]11;rgb:0000/0000/0000\x07";
+    let run = sandbox.run_with_input(&env, &[], &format!("{replies}n"));
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(
+        run.log,
+        "claude --permission-mode auto\n  cwd=\n\
+         claude --permission-mode auto\n  cwd=\n"
+    );
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr.matches("Claude Code exited").count(), 2);
+}
+
+#[test]
 fn codex_with_a_provider() {
     for (inference, base_url, key_var) in [
         (
