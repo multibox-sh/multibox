@@ -13,11 +13,11 @@ use crate::argv;
 use crate::config::Config;
 use crate::daemon::protocol::DAEMON_PORT;
 use crate::daemon::registry;
-use crate::exec::{Argv, command, echo, find_exe, hold, run};
+use crate::exec::{Argv, command, echo, find_exe, hold, mbox_exe, run};
 use crate::feature::{self, Feature};
 use crate::image::{ENTRYPOINT, ensure_image};
 use crate::kitty::{Kitty, SHELL_VAR};
-use crate::openshell::{self, list_sandboxes};
+use crate::openshell::list_sandboxes;
 use crate::paths::Dirs;
 use crate::project::Spec;
 use crate::repo;
@@ -169,6 +169,9 @@ fn redact(args: &Argv, secret: &str) -> Argv {
 /// Wait for sandbox `name` to be Ready, then add a shell window to the kitty
 /// tab containing `window_id`.
 fn add_shell_when_ready(openshell: PathBuf, kitten: PathBuf, name: String, window_id: String) {
+    let Ok(mbox) = mbox_exe() else {
+        return;
+    };
     let deadline = Instant::now() + READY_TIMEOUT;
     while Instant::now() < deadline {
         std::thread::sleep(READY_POLL);
@@ -186,7 +189,7 @@ fn add_shell_when_ready(openshell: PathBuf, kitten: PathBuf, name: String, windo
                     &format!("window_id:{window_id}"),
                     SHELL_VAR,
                     &name,
-                    &openshell::shell_argv(&openshell, &name),
+                    &crate::connect::sandbox_shell_argv(&mbox, &name),
                 );
                 return;
             }

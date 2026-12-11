@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::argv;
-use crate::exec::{Argv, command, find_exe, quote};
+use crate::exec::{Argv, command, find_exe, mbox_exe, quote};
 use crate::openshell::{self, Sandbox, list_sandboxes};
 use crate::paths::Dirs;
 use crate::vm::{self, Owner};
@@ -64,12 +64,17 @@ pub fn connect(
     };
     let target = resolve(name, kind, &sandboxes, &vms)?;
     let find = |name: &str| match name {
-        "mbox" => std::env::current_exe().context("Can't find the mbox executable"),
+        "mbox" => mbox_exe(),
         _ => find_exe(name),
     };
     let args = session_argv(&target, session, find)?;
     let err = command(&args).exec();
     Err(err).with_context(|| format!("Failed to run {}", args[0].to_string_lossy()))
+}
+
+/// `mbox connect --shell` for sandbox `name`, run with `mbox`.
+pub fn sandbox_shell_argv(mbox: &Path, name: &str) -> Argv {
+    argv![mbox, "connect", "--shell", "--sandbox", "--", name]
 }
 
 /// The box `name` refers to, given the sandboxes and the VMs' (slug, owner).
@@ -253,6 +258,14 @@ mod tests {
             let err = session_argv(&vm, Some(Session::Agent), find).unwrap_err();
             assert!(err.to_string().contains("has no agent"), "{err}");
         }
+    }
+
+    #[test]
+    fn shell_args() {
+        assert_eq!(
+            display(&sandbox_shell_argv(Path::new("mbox"), "-sb")),
+            "mbox connect --shell --sandbox -- -sb"
+        );
     }
 
     #[test]

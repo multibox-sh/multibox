@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use crate::argv;
 use crate::cli::{
@@ -13,7 +13,7 @@ use crate::cli::{
 };
 use crate::config::Config;
 use crate::daemon::{self, client, protocol};
-use crate::exec::{Argv, find_exe};
+use crate::exec::{Argv, find_exe, mbox_exe};
 use crate::feature;
 use crate::image::ensure_image;
 use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
@@ -83,7 +83,7 @@ fn open_sandbox(kitty: &Kitty, openshell: &std::path::Path, name: &str) -> Resul
         &tab,
         SHELL_VAR,
         name,
-        &openshell::shell_argv(openshell, name),
+        &crate::connect::sandbox_shell_argv(&mbox_exe()?, name),
     )?;
     kitty.focus_window(&connect_id)
 }
@@ -91,7 +91,7 @@ fn open_sandbox(kitty: &Kitty, openshell: &std::path::Path, name: &str) -> Resul
 /// Open an OS window running `mbox sandbox create`; it adds the shell
 /// window itself once the sandbox is ready.
 fn launch_create_window(kitty: &Kitty, spec: &Spec) -> Result<()> {
-    let exe = std::env::current_exe().context("Can't find the mbox executable")?;
+    let exe = mbox_exe()?;
     let window_id = kitty.launch_os_window(CONNECT_VAR, &spec.name(), &create_argv(exe, spec))?;
     kitty.set_layouts(&format!("window_id:{window_id}"))
 }

@@ -29,6 +29,11 @@ pub fn find_exe(name: &str) -> Result<PathBuf> {
     bail!("Can't find '{name}' in PATH")
 }
 
+/// This program, for running mbox commands in other windows or processes.
+pub fn mbox_exe() -> Result<PathBuf> {
+    std::env::current_exe().context("Can't find the mbox executable")
+}
+
 fn is_executable(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
