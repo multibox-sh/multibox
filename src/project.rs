@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(
             names(&s),
             [
-                "tool:less",
+                "tool:baseutils",
                 "tool:make",
                 "tool:node",
                 "tool:uv",

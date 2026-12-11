@@ -51,9 +51,9 @@ const NONE: Feature = Feature {
 /// All features, in the order they're applied.
 pub const FEATURES: &[Feature] = &[
     Feature {
-        name: "tool:less",
-        description: "less",
-        packages: &["less"],
+        name: "tool:baseutils",
+        description: "jq, Python 3, diffutils, and less",
+        packages: &["jq", "python3", "diffutils", "less"],
         ..NONE
     },
     Feature {
@@ -238,7 +238,7 @@ pub const FEATURES: &[Feature] = &[
 ];
 
 /// Features every sandbox gets unless created with `--no-default-features`.
-pub const DEFAULT_FEATURES: &[&str] = &["tool:less", "tool:tuicr", "vm-egress:rhel"];
+pub const DEFAULT_FEATURES: &[&str] = &["tool:baseutils", "tool:tuicr", "vm-egress:rhel"];
 
 pub fn find(name: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|f| f.name == name)
@@ -595,9 +595,33 @@ mod tests {
 
     #[test]
     fn resolves_in_catalog_order() {
-        let fs = resolve(&["agent:claude-code", "tool:make", "tool:make", "tool:less"]).unwrap();
+        let fs = resolve(&[
+            "agent:claude-code",
+            "tool:make",
+            "tool:make",
+            "tool:baseutils",
+        ])
+        .unwrap();
         let names: Vec<&str> = fs.iter().map(|f| f.name).collect();
-        assert_eq!(names, ["tool:less", "tool:make", "agent:claude-code"]);
+        assert_eq!(names, ["tool:baseutils", "tool:make", "agent:claude-code"]);
+    }
+
+    #[test]
+    fn baseutils_packages() {
+        let baseutils = containerfile(&resolve(&["tool:baseutils"]).unwrap(), false);
+        let minimal = containerfile(&[], false);
+        for package in ["diffutils", "jq", "less", "python3"] {
+            assert!(baseutils.split_whitespace().any(|word| word == package));
+            assert!(!minimal.split_whitespace().any(|word| word == package));
+        }
+        let with_uv = containerfile(&resolve(&["tool:baseutils", "tool:uv"]).unwrap(), false);
+        assert_eq!(
+            with_uv
+                .split_whitespace()
+                .filter(|word| *word == "python3")
+                .count(),
+            1
+        );
     }
 
     #[test]
