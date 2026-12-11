@@ -4,20 +4,20 @@ use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use crate::argv;
 use crate::cli::{
-    AgentArgs, AgentCommand, ConfigCommand, CreateArgs, DaemonCommand, FeatureArgs,
+    AgentArgs, AgentCommand, ConfigCommand, ConnectArgs, CreateArgs, DaemonCommand, FeatureArgs,
     ProviderCommand, RepoArgs, RepoCommand, SelectArgs, VmCommand, VmimageCommand,
 };
 use crate::config::Config;
 use crate::daemon::{self, client, protocol};
-use crate::exec::{Argv, find_exe};
+use crate::exec::{Argv, find_exe, mbox_exe};
 use crate::feature;
 use crate::image::ensure_image;
 use crate::kitty::{CONNECT_VAR, Kitty, SHELL_VAR, windows_by_var};
-use crate::openshell::{self, list_sandboxes};
+use crate::openshell::list_sandboxes;
 use crate::paths::Dirs;
 use crate::project::Spec;
 use crate::sandbox::{Attach, create_sandbox, existing_names};
@@ -50,25 +50,50 @@ pub fn select(_args: &SelectArgs) -> Result<i32> {
                 .or_else(|| windows_by_var(&windows, SHELL_VAR).get(&name).copied());
             match existing {
                 Some(id) => kitty.focus_window(id)?,
-                None => open_sandbox(&kitty, &openshell, &name)?,
+                None => open_sandbox(&kitty, &name)?,
             }
         }
     }
     Ok(0)
 }
 
+pub fn connect(args: &ConnectArgs) -> Result<i32> {
+    use crate::connect::{Kind, Session};
+    let kind = match (args.sandbox, args.vm) {
+        (true, _) => Some(Kind::Sandbox),
+        (_, true) => Some(Kind::Vm),
+        _ => None,
+    };
+    let session = match (args.agent, args.shell) {
+        (true, _) => Some(Session::Agent),
+        (_, true) => Some(Session::Shell),
+        _ => None,
+    };
+    crate::connect::connect(
+        &Dirs::from_env()?,
+        &args.name,
+        kind,
+        session,
+        args.reconnect,
+    )
+}
+
 /// Open a new OS window connected to sandbox `name`, with a shell window
 /// beside it.
-fn open_sandbox(kitty: &Kitty, openshell: &std::path::Path, name: &str) -> Result<()> {
-    let connect_id =
-        kitty.launch_os_window(CONNECT_VAR, name, &openshell::connect_argv(openshell, name))?;
+fn open_sandbox(kitty: &Kitty, name: &str) -> Result<()> {
+    let mbox = mbox_exe()?;
+    let connect_id = kitty.launch_os_window(
+        CONNECT_VAR,
+        name,
+        &crate::connect::sandbox_agent_argv(&mbox, name),
+    )?;
     let tab = format!("window_id:{connect_id}");
     kitty.set_layouts(&tab)?;
     kitty.launch_window(
         &tab,
         SHELL_VAR,
         name,
-        &openshell::shell_argv(openshell, name),
+        &crate::connect::sandbox_shell_argv(&mbox, name),
     )?;
     kitty.focus_window(&connect_id)
 }
@@ -76,7 +101,7 @@ fn open_sandbox(kitty: &Kitty, openshell: &std::path::Path, name: &str) -> Resul
 /// Open an OS window running `mbox sandbox create`; it adds the shell
 /// window itself once the sandbox is ready.
 fn launch_create_window(kitty: &Kitty, spec: &Spec) -> Result<()> {
-    let exe = std::env::current_exe().context("Can't find the mbox executable")?;
+    let exe = mbox_exe()?;
     let window_id = kitty.launch_os_window(CONNECT_VAR, &spec.name(), &create_argv(exe, spec))?;
     kitty.set_layouts(&format!("window_id:{window_id}"))
 }

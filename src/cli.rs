@@ -21,6 +21,8 @@ pub enum Command {
     List,
     /// Pick a sandbox and open it in the terminal
     Select(SelectArgs),
+    /// Open an interactive session in a sandbox or VM
+    Connect(ConnectArgs),
     /// Manage OpenShell sandboxes
     #[command(subcommand)]
     Sandbox(SandboxCommand),
@@ -213,6 +215,34 @@ pub struct SelectArgs {
     pub kitty: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct ConnectArgs {
+    /// Attach to the sandbox's agent (or its shell, without one); the
+    /// default for a sandbox
+    #[arg(long, conflicts_with = "shell")]
+    pub agent: bool,
+    /// Run a new shell in the sandbox, or ssh to the VM
+    #[arg(long)]
+    pub shell: bool,
+    /// Attach to the agent again after a detach, while the sandbox is Ready
+    /// (for terminal windows that close when the attach ends)
+    #[arg(long, conflicts_with_all = ["shell", "vm"])]
+    pub reconnect: bool,
+    /// <NAME> is a sandbox (when a VM has the same name)
+    #[arg(long, conflicts_with = "vm")]
+    pub sandbox: bool,
+    /// <NAME> is a VM (when a sandbox has the same name)
+    #[arg(long)]
+    pub vm: bool,
+    /// Internal: on an error, wait for Enter before exiting (for terminal
+    /// windows that close when the command exits)
+    #[arg(long, hide = true)]
+    pub hold_on_error: bool,
+    /// A sandbox, a VM, or a sandbox's VM (<vm>.<sandbox>, as 'mbox list'
+    /// shows it)
+    pub name: String,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum SandboxCommand {
     /// Create a new sandbox
@@ -248,7 +278,7 @@ pub struct CreateArgs {
     pub task: Option<String>,
 
     /// Don't attach to the sandbox once it's created (without this, a
-    /// terminal is needed); connect later with 'openshell sandbox connect'
+    /// terminal is needed); connect later with 'mbox connect'
     #[arg(long, short = 'd')]
     pub detach: bool,
 

@@ -11,13 +11,14 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::agent::AgentType;
 use crate::argv;
 use crate::config::Config;
+use crate::connect;
 use crate::daemon::protocol::DAEMON_PORT;
 use crate::daemon::registry;
-use crate::exec::{Argv, command, echo, find_exe, hold, run};
+use crate::exec::{Argv, command, echo, find_exe, hold, mbox_exe, run};
 use crate::feature::{self, Feature};
 use crate::image::{ENTRYPOINT, ensure_image};
 use crate::kitty::{Kitty, SHELL_VAR};
-use crate::openshell::{self, list_sandboxes};
+use crate::openshell::list_sandboxes;
 use crate::paths::Dirs;
 use crate::project::Spec;
 use crate::repo;
@@ -169,6 +170,9 @@ fn redact(args: &Argv, secret: &str) -> Argv {
 /// Wait for sandbox `name` to be Ready, then add a shell window to the kitty
 /// tab containing `window_id`.
 fn add_shell_when_ready(openshell: PathBuf, kitten: PathBuf, name: String, window_id: String) {
+    let Ok(mbox) = mbox_exe() else {
+        return;
+    };
     let deadline = Instant::now() + READY_TIMEOUT;
     while Instant::now() < deadline {
         std::thread::sleep(READY_POLL);
@@ -186,7 +190,7 @@ fn add_shell_when_ready(openshell: PathBuf, kitten: PathBuf, name: String, windo
                     &format!("window_id:{window_id}"),
                     SHELL_VAR,
                     &name,
-                    &openshell::shell_argv(&openshell, &name),
+                    &crate::connect::sandbox_shell_argv(&mbox, &name),
                 );
                 return;
             }
@@ -280,7 +284,7 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     if attach == Attach::Detach {
         let status = command(&args).status().context("Failed to run openshell")?;
         if status.success() {
-            println!("Connect with: openshell sandbox connect {}", spec.name());
+            println!("Connect with: mbox connect {}", spec.name());
         }
         return Ok(status.code().unwrap_or(1));
     }
@@ -292,13 +296,19 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     let (o, n) = (openshell.clone(), spec.name());
     std::thread::spawn(move || add_shell_when_ready(o, kitten, n, window_id));
 
+    let start = Instant::now();
     let status = command(&args).status().context("Failed to run openshell")?;
-    let rc = status.code().unwrap_or(1);
-    if rc != 0 {
-        eprintln!("mbox: openshell sandbox create exited with status {rc}");
+    let attached = connect::Attached::new(status, start.elapsed());
+    if attached.code != 0 {
+        eprintln!(
+            "mbox: openshell sandbox create exited with status {}",
+            attached.code
+        );
         hold();
+        return Ok(attached.code);
     }
-    Ok(rc)
+    // A detach exits 0, and would close the window.
+    connect::keep_attached(&openshell, &spec.name(), Some(attached))
 }
 
 #[cfg(test)]

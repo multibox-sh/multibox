@@ -30,6 +30,9 @@ work in progress.
 
 ![Terminal window with agent and shell](images/terminal-window.png)
 
+The agent keeps running until the sandbox is stopped (`openshell sandbox stop`) or deleted
+(`openshell sandbox delete`). Just close the window to leave it active in the background.
+
 Useful Kitty keybindings:
 
 - `control+shift+[` / `control+shift+]` - move between panes
