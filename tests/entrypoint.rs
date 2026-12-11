@@ -1,12 +1,14 @@
 //! Tests for the sandbox entrypoint (`containers/sandbox/entrypoint.sh`):
 //! it's run with a home directory of its own, and stubs for the programs
 //! it runs (`claude`, `codex`, `git`, `gh`), which record how they were
-//! run in a log.
+//! run in a log. The menu after the agent (or shell) exits reads keys
+//! from the input it's given, and the end of the input ends the run.
 //!
 //! Linux only: the entrypoint runs in a Fedora image, and macOS's bash 3.2
 //! treats empty arrays under `set -u` differently.
 #![cfg(target_os = "linux")]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -100,11 +102,17 @@ impl Sandbox {
     /// (beyond the basics), as OpenShell starts it: in the home directory,
     /// with no input.
     fn run(&self, env: &[(&str, &str)], args: &[&str]) -> Run {
+        self.run_with_input(env, args, "")
+    }
+
+    /// [`Sandbox::run`], with `input` (keys for the menu, and input for the
+    /// shells it starts).
+    fn run_with_input(&self, env: &[(&str, &str)], args: &[&str], input: &str) -> Run {
         let entrypoint =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("containers/sandbox/entrypoint.sh");
         let _ = std::fs::remove_file(self.log());
         let path = format!("{}:/usr/bin:/bin", self.bin().display());
-        let output = Command::new("bash")
+        let mut child = Command::new("bash")
             .arg(entrypoint)
             .args(args)
             .env_clear()
@@ -117,9 +125,16 @@ impl Sandbox {
             .env("SBOX_INFERENCE", "")
             .envs(env.iter().copied())
             .current_dir(self.home())
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        // Dropped once written: the end of the input.
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
         Run {
             success: output.status.success(),
             stdout: String::from_utf8_lossy(&output.stdout).into(),
@@ -141,6 +156,34 @@ fn no_agent() {
     assert!(run.success, "{}", run.stderr);
     assert_eq!(run.stdout, "a shell\n");
     assert_eq!(run.log, "");
+    assert!(run.stderr.contains("The shell exited"), "{}", run.stderr);
+
+    // Once it exits, Enter starts another (without the arguments); other
+    // keys don't.
+    let input = "x\necho another shell\n";
+    let run = sandbox.run_with_input(&[], &["-c", "echo a shell"], input);
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(run.stdout, "a shell\nanother shell\n");
+}
+
+#[test]
+fn menu() {
+    let sandbox = Sandbox::new();
+    let env = [("SBOX_AGENT", "claude-code")];
+    // Enter and c continue the conversation, n starts a new one, other keys
+    // show the menu again, and s starts a shell (which reads the rest).
+    let input = "\ncnxsecho in a shell\n";
+    let run = sandbox.run_with_input(&env, &["--model", "m"], input);
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(
+        run.log,
+        "claude --permission-mode auto --model m\n  cwd=\n\
+         claude --permission-mode auto --continue --model m\n  cwd=\n\
+         claude --permission-mode auto --continue --model m\n  cwd=\n\
+         claude --permission-mode auto --model m\n  cwd=\n"
+    );
+    assert_eq!(run.stdout, "in a shell\n");
+    assert_eq!(run.stderr.matches("Claude Code exited").count(), 6);
 }
 
 #[test]
@@ -184,6 +227,28 @@ fn claude_code() {
     assert!(run.success, "{}", run.stderr);
     assert!(run.stderr.contains("doesn't support"), "{}", run.stderr);
     assert_eq!(run.log, "");
+}
+
+#[test]
+fn menu_skips_escape_sequences() {
+    let sandbox = Sandbox::new();
+    let env = [("SBOX_AGENT", "claude-code")];
+    // A terminal's replies to the agent's queries (as kitty sends them when
+    // OpenShell replays the output on attaching), which hold letters that
+    // are choices, then n.
+    let replies = "\x1bP>|kitty(0.51.0)\x1b\\\x1b[?0u\
+                   \x1b]7501;?:states=idle,working,done:kinds=permission,question\x1b\\\
+                   \x1b[?62;52;c\x1b[?2026;2$y\x1b_Gi=31;OK\x1b\\\x1b[6;20;9t\
+                   \x1b]11;rgb:0000/0000/0000\x07";
+    let run = sandbox.run_with_input(&env, &[], &format!("{replies}n"));
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(
+        run.log,
+        "claude --permission-mode auto\n  cwd=\n\
+         claude --permission-mode auto\n  cwd=\n"
+    );
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr.matches("Claude Code exited").count(), 2);
 }
 
 #[test]
@@ -260,12 +325,14 @@ fn codex_login() {
          codex --no-daemon --dangerously-bypass-approvals-and-sandbox resume --last\n  cwd=\n"
     );
 
-    // A failed login gets a shell.
+    // A failed login gets the menu, where starting Codex tries again.
     let sandbox = Sandbox::new();
     std::fs::write(sandbox.home().join("login-fails"), "").unwrap();
-    let run = sandbox.run(&env, &[]);
+    let run = sandbox.run_with_input(&env, &[], "c");
+    assert!(run.success, "{}", run.stderr);
     assert!(run.stderr.contains("couldn't log in"), "{}", run.stderr);
     assert!(!run.log.contains("bypass"), "{}", run.log);
+    assert_eq!(run.log.matches("codex login --device-auth").count(), 2);
 }
 
 #[test]
@@ -316,11 +383,13 @@ fn repository() {
 
 #[test]
 fn unknown_agent() {
-    let run = Sandbox::new().run(&[("SBOX_AGENT", "nope")], &[]);
-    assert!(!run.success);
+    // A shell, rather than exiting.
+    let run = Sandbox::new().run(&[("SBOX_AGENT", "nope")], &["-c", "echo a shell"]);
+    assert!(run.success, "{}", run.stderr);
     assert!(
         run.stderr.contains("Unknown $SBOX_AGENT value: nope"),
         "{}",
         run.stderr
     );
+    assert_eq!(run.stdout, "a shell\n");
 }
