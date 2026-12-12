@@ -26,18 +26,6 @@ publishes the version the user approves with their existing GitHub login.
   The base, commits, PR text and draft status being filed belong to the
   selected version. An agent update arriving during review or filing cannot
   silently replace it. Filing an update publishes it to the existing PR.
-- Each repository is configured to push branches either to the registered
-  repository or to a fork. File ordinary GitHub PRs from the bottom of a chain,
-  each upper PR targeting the preceding branch. Filing an upper PR before a
-  lower PR has been filed returns an error identifying the prerequisite,
-  before any push. A filed parent can still be open when its child is filed.
-  Queuing and local review can proceed for the whole chain.
-
-  | Push destination | First PR | Second PR |
-  | --- | --- | --- |
-  | Registered repository | `upstream/A` into `upstream/main` | `upstream/B` into `upstream/A` |
-  | Fork | `fork/A` into `upstream/main` | `fork/B` into `fork/A`, a PR in the fork |
-
 - `mbox pr select` provides an interactive list with review, file and reject
   actions. A sandbox's Kitty window opens a host pane running the selector
   when proposals appear. The same commands are usable from an ordinary
@@ -46,6 +34,37 @@ publishes the version the user approves with their existing GitHub login.
   read-only token supports private repositories.
 - Queued versions and review comments survive a stopped sandbox and are
   removed when it is deleted. Filed PRs stay on GitHub.
+
+### Filing dependent branches
+
+Every PR opens in the registered upstream repository. Repository setup
+determines where the host pushes branches. Suppose branch `A` starts from
+`main` and `B` adds a second change on top of `A`.
+
+| Where branches are pushed | PR for A | PR for B | What reviewers see on GitHub for B while A is open |
+| --- | --- | --- | --- |
+| Upstream | `upstream/A` into `upstream/main` | `upstream/B` into `upstream/A` | B's changes only |
+| Fork (proposed) | `fork/A` into `upstream/main` | `fork/B` into `upstream/main` | The commits and changes from both A and B |
+
+GitHub currently documents native stacked PRs as requiring every branch,
+including the base, to be in the same repository. With direct pushes, MultiBox
+files ordinary PRs and GitHub can offer to link the chain as a native stack.
+With fork pushes, each ordinary PR targets the same upstream base and includes
+all unmerged layers beneath it. [GitHub stack creation](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-stacked-pull-requests)
+
+The agent can queue the whole chain and the user can review each layer locally.
+File from the bottom up in both modes. Trying to file B before A has been
+filed gives an error naming A before any push. B can be filed while A is open.
+
+The sandbox's `mbox pr list` should report the push destination even when the
+queue is empty. Agent instructions should explain how to check it **before
+proposing a stack**. With a fork, warn the user that upper PRs will show
+cumulative changes and will need rebasing as lower PRs merge. Once A lands,
+fetch the updated upstream base and rebase B by replaying only the commits
+after A's old tip. This also works when A was squash-merged. Rebase any higher
+layers in order. Queue B against its new upstream base with `mbox pr update`
+and queue the higher layers against their rebased parents. The user can then
+file the updates to the existing PRs.
 
 ## Research findings
 
@@ -65,9 +84,7 @@ publishes the version the user approves with their existing GitHub login.
   that same PR. GitHub's primary REST rate limit for anonymous reads is 60
   requests per hour per originating IP. [GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
 - `tuicr` 0.30.0 accepts a revision range and exposes local comments through
-  `tuicr review comments --session`. GitHub can offer to turn eligible chains
-  of ordinary PRs into a native stack. Its native stacks require all branches
-  to be in one repository. [GitHub stack creation](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-stacked-pull-requests)
+  `tuicr review comments --session`.
 
 ## Open questions and decisions
 
@@ -75,6 +92,11 @@ publishes the version the user approves with their existing GitHub login.
   add --fork` is the proposed spelling. In fork mode, decide how to select an
   existing fork or offer to create one. Settle the spelling for selecting a
   proposal's base with the sandbox commands.
+- Consider allowing a PR body to refer to another proposal in the same stack
+  before its GitHub number is known. For example, the agent could queue B
+  with `Depends on {{pr:A}}` in its body. Once A is filed as #123, the host
+  would show `Depends on #123` in B's filing preview and publish that exact
+  text. The syntax and handling of unresolved references are open.
 - Consider a built-in reader such as `mbox gh issue view <url>` and
   `mbox gh pr view <url> --comments` in Step 4. A sandbox-side reader could
   use anonymous REST GETs for public repositories and assemble PR conversation
@@ -110,11 +132,12 @@ an interrupted update, and deletion followed by reuse of the sandbox name.
 ### Step 2 - Review locally and return comments
 
 Implement host review and reject, and sandbox read-comments. Show the PR text
-and the diff from the proposal's recorded base to its tip, so reviewing a
-child shows just its layer. Associate the review session and its comments
-with that version. Verify that host-side review can display repository content
-without running repository-provided programs and that feedback is still
-identifiable after the agent queues a revision.
+and the diff from the proposal's recorded parent or upstream base to its tip,
+so reviewing a child shows just its layer. Identify the GitHub base when it
+differs from the local review base. Associate the review session and its
+comments with that version. Verify that host-side review can display
+repository content without running repository-provided programs and that
+feedback is still identifiable after the agent queues a revision.
 
 ### Step 3 - File approved versions on GitHub
 
@@ -124,8 +147,10 @@ and create or update the ordinary PR. Record its repository, number and URL.
 Check the lower PRs before pushing a child. Surface a changed parent that
 affects the diff the user is filing. Handle retries after a successful push
 or PR creation, and detect unexpected remote branch changes before replacing
-a previously filed tip. Exercise both rows of the table and an update queued
-during filing.
+a previously filed tip. Exercise both push destinations, including rebasing
+B after A is squash-merged upstream and filing B's update to the same PR.
+Check that an agent can discover fork mode before queuing A, and that an
+update queued during filing cannot replace the approved version.
 
 ### Step 4 - Switch sandbox GitHub access to read-only
 
@@ -154,9 +179,9 @@ the terminal guide and add command reference entries alongside each CLI change.
 ### Step 7 - Preview and edit the PR text before filing
 
 Add the File, Edit and Cancel prompt to `mbox pr file`. Show the title, full
-body and shortlog for the selected base-to-tip range before any push or
-GitHub update. After an edit, show the revised preview. Cancel exits without
-publishing.
+body, GitHub base branch and shortlog for the commits the PR will include
+before any push or GitHub update. After an edit, show the revised preview.
+Cancel exits without publishing.
 
 Share the editing flow with the host's `mbox pr edit` command. Open a
 Markdown file with the title in YAML frontmatter and the PR body below it.
