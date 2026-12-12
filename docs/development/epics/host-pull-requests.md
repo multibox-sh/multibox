@@ -18,12 +18,14 @@ publishes the version the user approves with their existing GitHub login.
   sandbox. `mbox pr review` opens the selected version in a locally installed
   `tuicr`. The agent can read the user's local feedback with
   `mbox pr read-comments`. The user can also reject a queued proposal.
-- **Running `mbox pr file` is approval.** The user can file directly. Filing
-  identifies the exact commits, base, title, body and draft status being
-  published. If the agent queues an update while the user is reviewing or
-  filing, the host keeps the versions distinguishable so the newer one cannot
-  silently replace the user's selection. Filing an update publishes it to the
-  existing PR.
+- On the host, `mbox pr file` shows the selected version's title, body and
+  commit shortlog and prompts for **File**, **Edit** or **Cancel**. Choosing
+  File approves publication, even if the user skipped `tuicr`. Edit opens
+  the PR text in the user's editor and returns to the prompt with the revised
+  text. The same editor is available separately through `mbox pr edit`.
+  The base, commits, PR text and draft status being filed belong to the
+  selected version. An agent update arriving during review or filing cannot
+  silently replace it. Filing an update publishes it to the existing PR.
 - Each repository is configured to push branches either to the registered
   repository or to a fork. File ordinary GitHub PRs from the bottom of a chain,
   each upper PR targeting the preceding branch. Filing an upper PR before a
@@ -70,8 +72,10 @@ publishes the version the user approves with their existing GitHub login.
   add --fork` is the proposed spelling. In fork mode, decide how to select an
   existing fork or offer to create one. Settle the spelling for selecting a
   proposal's base with the sandbox commands.
-- The agent supplies the PR text and the user can review it before filing.
-  Whether the host should also let the user edit that text is open.
+- Settle how host edits interact with the agent and `mbox pr select` in
+  Step 7. How does the agent see the user's edits, and what happens if it
+  subsequently updates the PR text? How should the selector expose editing
+  and resume after the editor exits?
 - Follow-ons include `pr review --since-last`, distributing `tuicr` in a
   container, and a warning when deleting a sandbox with unfiled proposals.
   Sandbox archives should include the queue and its Git objects. Archiving
@@ -136,3 +140,18 @@ Connect the selector to the sandbox window lifecycle. Exercise the first
 proposal arriving in an open window, reattaching to a sandbox with queued
 work and repeated updates in a window that already has a selector. Update
 the terminal guide and add command reference entries alongside each CLI change.
+
+### Step 7 - Preview and edit the PR text before filing
+
+Add the File, Edit and Cancel prompt to `mbox pr file`. Show the title, full
+body and shortlog for the selected base-to-tip range before any push or
+GitHub update. After an edit, show the revised preview. Cancel exits without
+publishing.
+
+Share the editing flow with the host's `mbox pr edit` command. Open a
+Markdown file with the title in YAML frontmatter and the PR body below it.
+Resolve the editor on the host with `git var GIT_EDITOR`, which follows
+Git's editor selection rules, including `git config core.editor`. Check that
+a multiline body and a title containing YAML punctuation survive an edit and
+appear as previewed when filed. This step can land last because users can
+edit a filed PR on GitHub in the meantime.
