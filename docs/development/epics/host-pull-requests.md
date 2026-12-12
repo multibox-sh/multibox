@@ -68,9 +68,10 @@ file the updates to the existing PRs.
 
 ## Research findings
 
-- The daemon already authenticates a sandbox, records its repository and
-  reconciles state by OpenShell sandbox ID. Its JSON request lines are limited
-  to 64 KiB, which a Git bundle can exceed. [Registry](../../../src/daemon/registry.rs) · [Protocol](../../../src/daemon/protocol.rs)
+- The daemon authenticates a sandbox using a token line capped at 256 bytes,
+  records its repository and reconciles state by OpenShell sandbox ID. The
+  shared JSON reader caps request and reply lines at 64 KiB and allocates as
+  data arrives. [Registry](../../../src/daemon/registry.rs) · [Protocol](../../../src/daemon/protocol.rs)
 - Sandbox creation currently attaches the repository's `github-rw` provider,
   the entrypoint runs `gh auth setup-git` before cloning, and the base policy
   permits Git pushes.
@@ -119,10 +120,13 @@ file the updates to the existing PRs.
 ### Step 1 - Queue versioned proposals
 
 Add the sandbox create, update and list commands and the host list command.
-Transfer a size-limited Git bundle separately from the JSON request over the
-authenticated daemon connection and bump the protocol version. Resolve the
-repository from the sandbox registration and fetch its upstream objects into
-a host bare repository.
+Send the Git bundle as base64 in the existing JSON request. Raise the JSON
+line limit to 1 MiB and bump the protocol version. Base64 leaves at most
+768 KiB for the bundle before accounting for the PR text and JSON envelope.
+Check the complete encoded line, including its newline, before sending it so
+the client can report an oversized proposal. Enforce the limit on receipt.
+Resolve the repository from the sandbox registration and fetch its upstream
+objects into a host bare repository.
 Verify bundle prerequisites, the single proposed tip, object integrity and
 ancestry against the recorded base. Keep private refs for queued versions,
 including a child's parent revision. Preserve the objects needed for pending
