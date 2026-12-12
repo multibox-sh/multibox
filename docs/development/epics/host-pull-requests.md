@@ -56,11 +56,14 @@ publishes the version the user approves with their existing GitHub login.
   the entrypoint runs `gh auth setup-git` before cloning, and the base policy
   permits Git pushes.
   [Sandbox creation](../../../src/sandbox.rs) · [Entrypoint](../../../containers/sandbox/entrypoint.sh) · [Policy](../../../src/feature.rs)
-- With this sandbox's configured token, `gh api repos/cli/cli/issues/10093`
-  read a public dependency issue. With both token variables removed and an
-  empty CLI configuration, both `gh api` and `gh issue view` asked for a login
-  (gh 2.104.0). Agent instructions need a tested way to read a public issue
-  in a tokenless sandbox.
+- With the multibox-scoped PAT, `gh issue view` and `gh pr view` (gh 2.104.0)
+  could read a public issue and PR in another repository, including their
+  conversation comments. REST calls through `gh api` also returned the PR's
+  submitted reviews and inline comments. [Issue #801](https://github.com/rhel-lightspeed/linux-mcp-server/issues/801) · [PR #802](https://github.com/rhel-lightspeed/linux-mcp-server/pull/802)
+- With an empty CLI configuration and no token, `gh` asked for a login.
+  Outside the sandbox, an anonymous REST GET returned inline comments from
+  that same PR. GitHub's primary REST rate limit for anonymous reads is 60
+  requests per hour per originating IP. [GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
 - `tuicr` 0.30.0 accepts a revision range and exposes local comments through
   `tuicr review comments --session`. GitHub can offer to turn eligible chains
   of ordinary PRs into a native stack. Its native stacks require all branches
@@ -72,6 +75,13 @@ publishes the version the user approves with their existing GitHub login.
   add --fork` is the proposed spelling. In fork mode, decide how to select an
   existing fork or offer to create one. Settle the spelling for selecting a
   proposal's base with the sandbox commands.
+- Consider a built-in reader such as `mbox gh issue view <url>` and
+  `mbox gh pr view <url> --comments` in Step 4. A sandbox-side reader could
+  use anonymous REST GETs for public repositories and assemble PR conversation
+  comments, reviews and inline replies. Alternatively, the daemon could
+  accept a view request in the style of #69. In that design, how would it
+  support public dependency URLs while limiting private reads to repositories
+  the sandbox is authorized to see?
 - Settle how host edits interact with the agent and `mbox pr select` in
   Step 7. How does the agent see the user's edits, and what happens if it
   subsequently updates the PR text? How should the selector expose editing
@@ -79,8 +89,8 @@ publishes the version the user approves with their existing GitHub login.
 - Follow-ons include `pr review --since-last`, distributing `tuicr` in a
   container, and a warning when deleting a sandbox with unfiled proposals.
   Sandbox archives should include the queue and its Git objects. Archiving
-  belongs to [#37](https://github.com/multibox-sh/multibox/issues/37). GitHub
-  comments and issue filing belong to [#69](https://github.com/multibox-sh/multibox/issues/69).
+  belongs to [#37](https://github.com/multibox-sh/multibox/issues/37). Posting
+  GitHub comments and filing issues belong to [#69](https://github.com/multibox-sh/multibox/issues/69).
 
 ## Plan of work
 
@@ -123,10 +133,10 @@ Make the repository provider optional and replace the read/write profile with
 a read-only one. Ensure newly created sandboxes can only attach a read-only
 repository provider, including on hosts with an old provider. Update Git
 policy, clone setup, agent instructions and Getting Started together. Check
-an anonymous public clone and fetch, a private clone with a read-only token,
-and an anonymous REST GET for `/repos/{owner}/{repo}/issues/{number}` in a
-public dependency. Document the working command and verify the resulting
-sandbox policy excludes pushes and API writes.
+an anonymous public clone and fetch and a private clone with a read-only
+token. Exercise the chosen reader from a tokenless sandbox against a public
+dependency's issue and PR, including an inline review reply. Document its
+invocation and verify the sandbox policy excludes pushes and API writes.
 
 ### Step 5 - Select proposals interactively
 
