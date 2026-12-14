@@ -73,6 +73,9 @@ Beyond ordinary good Rust practice:
   `cfg` or the VM backends, and don't break one platform while changing
   the other.
 - Comments document the code as it is, not what was fixed.
+- Write for someone browsing the code. A reader should be able to skim a file
+  to find the part they need, then understand its purpose and the assumptions
+  it relies on without reading the whole file first.
 
 ### Commits and pull requests
 
