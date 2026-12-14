@@ -38,6 +38,13 @@ Keep it short.
 - Q2. **Resolved decision**. More explanation.
 - Q3. Another open question. **Deferred until Step 1 is complete**.
 
+## Architectural changes
+
+How the epic changes what [architecture.md](../architecture.md) describes:
+new or changed components, files and directories, threads, processes or
+locking. Keep it at that document's level of detail. Leave this section out
+if nothing there changes.
+
 ## Plan of work
 
 [Steps should roughly correspond to independent pull requests.]

@@ -31,6 +31,10 @@ there. The other chapters describe the next release, v0.2; where they get
 ahead of the code, the difference is in GitHub issues in the v0.2
 milestone.
 
+`docs/development/architecture.md` is a high-level overview of the
+components, filesystem layout and concurrency; keep it up to date when
+changing any of those.
+
 ## Checks
 
 What CI runs; all must pass:
