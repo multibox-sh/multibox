@@ -1,19 +1,20 @@
-# Pull requests through the host
+# Filing pull requests on GitHub through the host
 
 [Issue #30](https://github.com/multibox-sh/multibox/issues/30)
 
 A repository sandbox currently gets a GitHub token with enough access to merge
-a PR or publish a release. Move publication to the host. The agent prepares a
-PR, the user reviews it locally and can send comments back, and the host
-publishes the version the user approves with their existing GitHub login.
+a pull request or publish a release. Move publication to the host. The agent
+queues a **pull request proposal** with the commits, title and body. The user
+can review the proposal locally and send comments back. Filing the approved
+version opens a GitHub pull request (PR) with the user's existing login.
 
 ## Scope
 
 - In the sandbox, `mbox pr create --title … --body-file … [--draft]` queues the
   current branch. `mbox pr update` queues a new version of the same proposal,
   including changes to its title or body. `mbox pr list` shows branches, their
-  bases, their status and any filed PR. A sandbox can prepare several
-  independent PRs and can use another proposed branch as a PR's base.
+  bases, their status and any resulting PR. A sandbox can prepare several
+  independent proposals or use another proposal in the same sandbox as a base.
 - On the host, the user can list proposals across sandboxes or filter by
   sandbox. `mbox pr review` opens the selected version in a locally installed
   `tuicr`. The agent can read the user's local feedback with
@@ -21,9 +22,9 @@ publishes the version the user approves with their existing GitHub login.
 - On the host, `mbox pr file` shows the selected version's title, body and
   commit shortlog and prompts for **File**, **Edit** or **Cancel**. Choosing
   File approves publication, even if the user skipped `tuicr`. Edit opens
-  the PR text in the user's editor and returns to the prompt with the revised
-  text. The same editor is available separately through `mbox pr edit`.
-  The review base OID, head OID, intended base target, PR text and draft flag
+  the proposal's title and body in the user's editor and returns to the prompt
+  with the revised text. The same editor is available through `mbox pr edit`.
+  The review base OID, head OID, intended base target, text and draft flag
   belong to the selected version. The filing preview uses the target as it
   exists on GitHub. An agent update arriving during review or filing cannot
   silently replace the selected version. Filing an update publishes it to
@@ -87,8 +88,8 @@ file the updates to the existing PRs.
   Outside the sandbox, an anonymous REST GET returned inline comments from
   that same PR. GitHub's primary REST rate limit for anonymous reads is 60
   requests per hour per originating IP. [GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
-- The prototype exercised direct and fork publication, including refiling
-  the same child PR after its parent was squash-merged.
+- The prototype exercised direct and fork publication. After the parent PR
+  was squash-merged, filing a revised child proposal updated its existing PR.
   [Direct child PR](https://github.com/multibox-sh/multibox-test-repo/pull/4) · [Fork child PR](https://github.com/multibox-sh/multibox-test-repo/pull/6)
 - In the same checkout, two refs at the same tip reviewed from the same base
   produce the same local `tuicr` session. Version 0.31 writes the session
@@ -98,12 +99,16 @@ file the updates to the existing PRs.
 
 ## Open questions and decisions
 
+- Use *proposal* for the local object in code, protocol messages, CLI help
+  and user-facing text. Introduce it as a *pull request proposal* on first
+  mention in each guide or reference chapter. Reserve *pull request* and *PR*
+  for the result on GitHub. GitLab calls its equivalent a *merge request*.
 - Settle the repository setup CLI when designing the filing step. `mbox repo
   add --fork` is the proposed spelling. In fork mode, decide how to select an
   existing fork or offer to create one. Settle the spelling for selecting a
   proposal's base with the sandbox commands.
-- Consider allowing a PR body to refer to another proposal in the same stack
-  before its GitHub number is known. For example, the agent could queue B
+- Consider allowing a proposal's body to refer to another proposal in the
+  same stack before its GitHub PR number is known. The agent could queue B
   with `Depends on {{pr:A}}` in its body. Once A is filed as #123, the host
   would show `Depends on #123` in B's filing preview and publish that exact
   text. The syntax and handling of unresolved references are open.
@@ -116,8 +121,8 @@ file the updates to the existing PRs.
   the sandbox is authorized to see?
 - Settle how host edits interact with the agent and `mbox pr select` in
   Step 7. How does the agent see the user's edits, and what happens if it
-  subsequently updates the PR text? How should the selector expose editing
-  and resume after the editor exits?
+  subsequently updates the proposal's title or body? How should the selector
+  expose editing and resume after the editor exits?
 - Follow-ons include `pr review --since-last`, distributing `tuicr` in a
   container, and a warning when deleting a sandbox with unfiled proposals.
   A sandbox archive needs its proposal records, feedback and a self-contained
@@ -157,8 +162,8 @@ in owner-only directories.
 Use `<branch>.<sandbox>` in the host CLI, splitting at the last dot. Require
 proposed branch names to use lowercase ASCII letters, digits, dot, underscore,
 hyphen and slash, satisfy Git's branch-name rules, and start and end with a
-character other than dot. In the PR directory name replace every slash with
-`%2f`. Percent is outside the alphabet, so the encoding is reversible.
+character other than dot. In the proposal directory name replace every slash
+with `%2f`. Percent is outside the alphabet, so the encoding is reversible.
 Check that the complete encoded component fits the filesystem. For example,
 `feat/api.v2` in `my-sandbox` gets directory `prs/feat%2fapi.v2.my-sandbox/`
 and first branch `pr/my-sandbox/feat/api.v2/1`.
@@ -183,8 +188,8 @@ record and apply the result to the selected version if it still belongs to
 the same sandbox. An agent can queue the next version while review is open.
 
 A stopped sandbox retains its proposals. Daemon reconciliation removes a
-deleted sandbox's PR directories and their recorded version branches, even
-if it had no VMs. Only the matching owner ID can see or change a proposal
+deleted sandbox's proposal directories and their recorded version branches,
+even if it had no VMs. Only the matching owner ID can see or change a proposal
 from a sandbox. If stale state occupies a reused name, report the collision
 and allow a different branch name. Keep other proposals' Git refs. Remove a
 review session best-effort with `tuicr review rm --repo <checkout> --session
@@ -199,7 +204,7 @@ Add the sandbox create, update and list commands and host list. Send the Git
 bundle as base64 in the existing JSON request. Raise the line limit to 1 MiB
 and bump the protocol version. Check the whole encoded line, including the
 newline, before sending and on receipt. Base64 leaves at most 768 KiB for
-the bundle before accounting for the PR text and JSON envelope.
+the bundle before accounting for the proposal text and JSON envelope.
 
 Verify the bundle against the shared Git store, fetching upstream objects
 as needed. Require one advertised ref matching the proposed branch, valid
@@ -213,7 +218,7 @@ concurrent imports use the verified head OID or a request-specific ref
 throughout. Disable Git hooks, tag following and recursive submodule
 fetches during import.
 
-On create, claim the PR directory exclusively and create the proposal, then
+On create, claim the directory exclusively and create the proposal, then
 use the same operation as update to append version 1. Under its lock, check
 the expected previous version, create the numbered Git branch with an
 expected absent value and append the version to `pr.json`. On error, remove
@@ -230,7 +235,7 @@ storage and process changes land.
 
 ### Step 2 - Review locally and return comments
 
-Show the selected version's PR text and review its commits with
+Show the selected version's title and body and review its commits with
 `tuicr -r <base-oid>..<head-oid>` in `repos/<repo>/`. Disable hooks,
 external diff drivers and text converters. Use the same private environment
 for all `tuicr` commands. This reviews a child's layer even if the eventual
@@ -242,7 +247,7 @@ selected version so comments can also be read during review. On successful
 exit, use the **total** comment count in `tuicr-summary:`, including comments
 from earlier runs, to record whether the session has any comments. File
 review marks are for the user's convenience. The user signals completion
-by filing the PR or asking the agent to go over the comments.
+by filing the proposal or asking the agent to go over the comments.
 
 For `mbox pr read-comments`, resolve the session through the requesting
 sandbox's proposal and return the version reviewed. If the session's latest
@@ -320,14 +325,14 @@ proposal arriving in an open window, reattaching to a sandbox with queued
 work and repeated updates in a window that already has a selector. Update
 the terminal guide and add command reference entries alongside each CLI change.
 
-### Step 7 - Preview and edit the PR text before filing
+### Step 7 - Preview and edit the proposal text before filing
 
 Add **Edit** to the filing prompt. Store any host text override against the
 selected version and show the revised preview before approval. Cancel exits
 without publishing.
 
 Share the editing flow with the host's `mbox pr edit` command. Open a
-Markdown file with the title in YAML frontmatter and the PR body below it.
+Markdown file with the proposal's title in YAML frontmatter and its body below.
 Resolve the editor on the host with `git var GIT_EDITOR`, which follows
 Git's editor selection rules, including `git config core.editor`. Check that
 a multiline body and a title containing YAML punctuation survive an edit and
