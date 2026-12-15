@@ -86,6 +86,7 @@ Beyond ordinary good Rust practice:
 - Don't leave code ugly or hacky just to keep a PR small, but don't do a
   big restructure just to make things a bit tidier.
 - Commit messages say what was wrong, and why, and what was done about it.
+  Wrap commit message bodies at 72 columns.
   Alternatives considered and testing done go in the PR description, if
   anywhere.
 - Commits written with an agent get an `Assisted-by: <agent> (<model>)`
