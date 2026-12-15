@@ -1,7 +1,8 @@
 # Repositories
 
-A repository represents a remote Git repository. We check out code from a repository,
-make changes in it, and then submit a pull request / merge request back to the repository.
+A repository represents a remote Git repository. After making changes in a
+checkout, you can submit them upstream as a pull request on GitHub. GitLab
+calls its equivalent a merge request.
 
 When configuring a repository, we provide the GitHub/GitLab/etc. URL for the repository,
 and also describe what capabilities a sandbox needs to work on the repository -
