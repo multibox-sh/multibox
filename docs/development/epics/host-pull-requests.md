@@ -23,17 +23,20 @@ publishes the version the user approves with their existing GitHub login.
   File approves publication, even if the user skipped `tuicr`. Edit opens
   the PR text in the user's editor and returns to the prompt with the revised
   text. The same editor is available separately through `mbox pr edit`.
-  The base, commits, PR text and draft status being filed belong to the
-  selected version. An agent update arriving during review or filing cannot
-  silently replace it. Filing an update publishes it to the existing PR.
+  The review base OID, head OID, intended base target, PR text and draft flag
+  belong to the selected version. The filing preview uses the target as it
+  exists on GitHub. An agent update arriving during review or filing cannot
+  silently replace the selected version. Filing an update publishes it to
+  the existing PR.
 - `mbox pr select` provides an interactive list with review, file and reject
   actions. A sandbox's Kitty window opens a host pane running the selector
   when proposals appear. The same commands are usable from an ordinary
   terminal.
 - Public repositories can be cloned and fetched anonymously. An optional
   read-only token supports private repositories.
-- Queued versions and review comments survive a stopped sandbox and are
-  removed when it is deleted. Filed PRs stay on GitHub.
+- Queued versions and feedback survive a stopped sandbox. Deletion removes
+  its proposals. A review session still used by another proposal remains
+  available there. Filed PRs stay on GitHub.
 
 ### Filing dependent branches
 
@@ -84,8 +87,14 @@ file the updates to the existing PRs.
   Outside the sandbox, an anonymous REST GET returned inline comments from
   that same PR. GitHub's primary REST rate limit for anonymous reads is 60
   requests per hour per originating IP. [GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
-- `tuicr` 0.30.0 accepts a revision range and exposes local comments through
-  `tuicr review comments --session`.
+- The prototype exercised direct and fork publication, including refiling
+  the same child PR after its parent was squash-merged.
+  [Direct child PR](https://github.com/multibox-sh/multibox-test-repo/pull/4) · [Fork child PR](https://github.com/multibox-sh/multibox-test-repo/pull/6)
+- In the same checkout, two refs at the same tip reviewed from the same base
+  produce the same local `tuicr` session. Version 0.31 writes the session
+  slug at startup and a summary at exit to stderr. Its `review rm` command
+  removes a saved session and reports if it is active.
+  [TUI markers](https://github.com/agavra/tuicr/blob/v0.31.0/src/main.rs) · [Review commands in 0.31](https://github.com/agavra/tuicr/releases/tag/v0.31.0)
 
 ## Open questions and decisions
 
@@ -111,50 +120,181 @@ file the updates to the existing PRs.
   and resume after the editor exits?
 - Follow-ons include `pr review --since-last`, distributing `tuicr` in a
   container, and a warning when deleting a sandbox with unfiled proposals.
-  Sandbox archives should include the queue and its Git objects. Archiving
-  belongs to [#37](https://github.com/multibox-sh/multibox/issues/37). Posting
-  GitHub comments and filing issues belong to [#69](https://github.com/multibox-sh/multibox/issues/69).
+  A sandbox archive needs its proposal records, feedback and a self-contained
+  Git bundle rooted at its version refs. Copying a shared store would include
+  other sandboxes' unpublished work. Sandbox archives and posting GitHub
+  comments or issues have separate epics. [Archiving #37](https://github.com/multibox-sh/multibox/issues/37) · [Comments and issues #69](https://github.com/multibox-sh/multibox/issues/69)
+
+## Architectural changes
+
+The sandbox client submits and reads proposals over the authenticated daemon
+connection. The daemon imports Git objects, queues versions, reads their
+feedback with `tuicr` and cleans up proposals whose OpenShell sandbox ID has
+gone away. The host CLI reads and updates the same records directly. It runs
+the interactive review, editor, Git push and GitHub filing in the user's
+process.
+
+The sandbox registration supplies the repository's multibox configuration
+name. Fetching, listing the push destination and filing use that name's
+**current** upstream and fork settings. Changing the fork can fix a filing
+problem for queued work. If the upstream moves, the user can update
+`origin` in an existing sandbox with `git remote set-url`. If the repository
+configuration is deleted, commands that need it report the missing name.
+Repo deletion can warn about affected sandboxes and proposals.
+
+### Host data
+
+Under `$XDG_DATA_HOME/multibox/`, keep unpublished objects and review data
+in owner-only directories.
+
+| Path | Owner and contents |
+| --- | --- |
+| `repos/<repo>/.git/` | Shared object store for the named multibox repository. Keep the work tree on a host-created `mbox` branch with an empty commit. Review reads an explicit range without checking out sandbox files. |
+| `refs/heads/pr/<sandbox>/<branch>/<n>` in that store | A create-only branch retains version `n`'s head and its ancestors, including the review base. |
+| `prs/<encoded-branch>.<sandbox>/pr.json` | Proposal, versions numbered from 1, review bookkeeping and filing result. The daemon and host CLI share one short-held `.lock` beside this file. |
+| `tuicr/` | One multibox-private session store. On Linux set `XDG_DATA_HOME` to the multibox data directory for `tuicr`. On macOS give it one private `HOME` at `.tuicr-home/`, with `Library/Application Support/tuicr` linked to the same `tuicr/` directory. |
+
+Use `<branch>.<sandbox>` in the host CLI, splitting at the last dot. Require
+proposed branch names to use lowercase ASCII letters, digits, dot, underscore,
+hyphen and slash, satisfy Git's branch-name rules, and start and end with a
+character other than dot. In the PR directory name replace every slash with
+`%2f`. Percent is outside the alphabet, so the encoding is reversible.
+Check that the complete encoded component fits the filesystem. For example,
+`feat/api.v2` in `my-sandbox` gets directory `prs/feat%2fapi.v2.my-sandbox/`
+and first branch `pr/my-sandbox/feat/api.v2/1`.
+
+Each proposal records its repository name, branch, sandbox name and OpenShell
+ID. A version consists of the title, body, draft flag, branch head OID, review
+base OID and intended base target. The target names either a branch upstream
+or another proposal in the same sandbox. The two OIDs give local review a
+stable diff. The target tells filing where to open the PR. The record also
+holds per-version edits, rejection or filing status, and the review session
+slug and whether it had comments on exit. After filing, it holds the GitHub
+PR number and URL, published head repository and branch, and last filed
+version and pushed OID.
+
+### Writers and lifetime
+
+Use the proposal lock for local read-modify-write operations. Read the record
+under the lock, check the owner ID, and commit with `paths::write_json`.
+Git serializes ref creation. Release the lock for fetches, human input,
+`tuicr`, pushes and GitHub calls. After any of those, reopen the existing
+record and apply the result to the selected version if it still belongs to
+the same sandbox. An agent can queue the next version while review is open.
+
+A stopped sandbox retains its proposals. Daemon reconciliation removes a
+deleted sandbox's PR directories and their recorded version branches, even
+if it had no VMs. Only the matching owner ID can see or change a proposal
+from a sandbox. If stale state occupies a reused name, report the collision
+and allow a different branch name. Keep other proposals' Git refs. Remove a
+review session best-effort with `tuicr review rm --repo <checkout> --session
+<slug>` once no surviving version uses that checkout and slug. An active
+review can leave a session for later cleanup. Filed PRs stay on GitHub.
 
 ## Plan of work
 
 ### Step 1 - Queue versioned proposals
 
-Add the sandbox create, update and list commands and the host list command.
-Send the Git bundle as base64 in the existing JSON request. Raise the JSON
-line limit to 1 MiB and bump the protocol version. Base64 leaves at most
-768 KiB for the bundle before accounting for the PR text and JSON envelope.
-Check the complete encoded line, including its newline, before sending it so
-the client can report an oversized proposal. Enforce the limit on receipt.
-Resolve the repository from the sandbox registration and fetch its upstream
-objects into a host bare repository.
-Verify bundle prerequisites, the single proposed tip, object integrity and
-ancestry against the recorded base. Keep private refs for queued versions,
-including a child's parent revision. Preserve the objects needed for pending
-reviews across daemon restarts. Exercise two independent branches, a chain,
-an interrupted update, and deletion followed by reuse of the sandbox name.
+Add the sandbox create, update and list commands and host list. Send the Git
+bundle as base64 in the existing JSON request. Raise the line limit to 1 MiB
+and bump the protocol version. Check the whole encoded line, including the
+newline, before sending and on receipt. Base64 leaves at most 768 KiB for
+the bundle before accounting for the PR text and JSON envelope.
+
+Verify the bundle against the shared Git store, fetching upstream objects
+as needed. Require one advertised ref matching the proposed branch, valid
+and connected objects, and a base commit that is an ancestor of the head.
+Knowledge of a full commit OID permits its use as a base within this store,
+including an unpublished commit. Resolve a parent proposal within the
+authenticated sandbox. Queueing records the target independently of its
+current tip. A moved or deleted upstream branch, or a parent with a
+different filed tip, can still have a valid local review range. For
+concurrent imports use the verified head OID or a request-specific ref
+throughout. Disable Git hooks, tag following and recursive submodule
+fetches during import.
+
+On create, claim the PR directory exclusively and create the proposal, then
+use the same operation as update to append version 1. Under its lock, check
+the expected previous version, create the numbered Git branch with an
+expected absent value and append the version to `pr.json`. On error, remove
+the ref this call created. If the first version fails, also remove the new
+proposal. Preserve earlier versions on update failure. If Git reports a ref
+name collision, include the conflicting name in the error. For example, once
+`pr/my-sandbox/feat/1` exists, Git cannot create `pr/my-sandbox/feat/1/1`
+for a proposal named `feat/1`.
+
+Exercise two sandboxes sharing a repository, queuing from a known base
+after its target moves, a failed first version, concurrent updates and name
+reuse with stale data. Update [architecture.md](../architecture.md) as the
+storage and process changes land.
 
 ### Step 2 - Review locally and return comments
 
-Implement host review and reject, and sandbox read-comments. Show the PR text
-and the diff from the proposal's recorded parent or upstream base to its tip,
-so reviewing a child shows just its layer. Identify the GitHub base when it
-differs from the local review base. Associate the review session and its
-comments with that version. Verify that host-side review can display
-repository content without running repository-provided programs and that
-feedback is still identifiable after the agent queues a revision.
+Show the selected version's PR text and review its commits with
+`tuicr -r <base-oid>..<head-oid>` in `repos/<repo>/`. Disable hooks,
+external diff drivers and text converters. Use the same private environment
+for all `tuicr` commands. This reviews a child's layer even if the eventual
+GitHub PR from a fork will include its parents.
+
+Read both documented stderr markers while leaving the TUI on the terminal.
+`tuicr-session:` identifies the session at startup. Save its slug for the
+selected version so comments can also be read during review. On successful
+exit, use the **total** comment count in `tuicr-summary:`, including comments
+from earlier runs, to record whether the session has any comments. File
+review marks are for the user's convenience. The user signals completion
+by filing the PR or asking the agent to go over the comments.
+
+For `mbox pr read-comments`, resolve the session through the requesting
+sandbox's proposal and return the version reviewed. If the session's latest
+run exited with zero comments, return an empty list. `tuicr` can print a
+slug at startup and discard the empty session on exit. During review or
+after an exit with comments, read the current comments with
+`tuicr review comments --repo <checkout> --session <slug>` and surface
+read errors. Editing only the title or body preserves the earlier version's
+review.
+Only a host review associates a session with a proposal. Two proposals
+reviewed at the same range in one checkout can share its comments.
+
+Implement rejection for the selected version. Exercise reopening a review
+with existing comments, a text-only update, a changed range, zero comments
+with and without review marks, and cleanup of a shared or active session.
+Bound list and feedback replies to the protocol limit. Check the private
+data path on both Linux and macOS.
 
 ### Step 3 - File approved versions on GitHub
 
-Add direct and fork destinations to repository setup. Use host Git and the
-user's existing `gh` login to push the selected tip to a host-chosen branch
-and create or update the ordinary PR. Record its repository, number and URL.
-Check the lower PRs before pushing a child. Surface a changed parent that
-affects the diff the user is filing. Handle retries after a successful push
-or PR creation, and detect unexpected remote branch changes before replacing
-a previously filed tip. Exercise both push destinations, including rebasing
-B after A is squash-merged upstream and filing B's update to the same PR.
-Check that an agent can discover fork mode before queuing A, and that an
-update queued during filing cannot replace the approved version.
+Resolve the current upstream and push destination. For an upstream target,
+fetch its live branch. For a proposal target, look up its filed PR and
+current head. Report an unfiled parent or missing target before pushing.
+For direct stacks use the parent's upstream head as the GitHub base. For
+fork stacks check the filed parent and follow the chain to its upstream
+branch for the GitHub comparison. Report a cycle if a target repeats.
+
+Compare the selected head against that live base and check whether the
+changes would merge cleanly. An upstream fast-forward can leave the proposed
+diff intact. A rewritten base or a different filed parent can change it.
+Show the actual GitHub comparison and any conflict in the approval preview,
+along with the destination, title, body, draft flag and shortlog. The check
+is advisory and describes the target at the time it was fetched. The daemon
+can expose the same target information in `mbox pr list` when available.
+
+After **File**, push the selected head to the host-chosen branch and
+destination in the preview, then create or update the PR with the user's
+`gh` login. Use an explicit Git lease expecting an absent head on first push
+or the recorded pushed OID on update. Once a PR exists, its URL and head
+identify the PR to update. Explain if a changed fork setting points somewhere
+other than that PR's head repository.
+Under the proposal lock, re-read the record. If another filer filled in a
+previously empty PR URL, report the race and the remote result for the user
+to inspect. Keep the first recorded result and leave any duplicate on GitHub.
+Otherwise record the URL, published head, version and OID together.
+
+Exercise changing the fork after queueing, an upstream that advances or
+disappears, a parent filed at a different tip, a concurrent first filing,
+and an agent update during the prompt. Verify direct and fork filing,
+including updating the same child PR after its parent is squash-merged.
+Durable filing intent and automated recovery after a lost remote response
+are possible follow-ups.
 
 ### Step 4 - Switch sandbox GitHub access to read-only
 
@@ -182,10 +322,9 @@ the terminal guide and add command reference entries alongside each CLI change.
 
 ### Step 7 - Preview and edit the PR text before filing
 
-Add the File, Edit and Cancel prompt to `mbox pr file`. Show the title, full
-body, GitHub base branch and shortlog for the commits the PR will include
-before any push or GitHub update. After an edit, show the revised preview.
-Cancel exits without publishing.
+Add **Edit** to the filing prompt. Store any host text override against the
+selected version and show the revised preview before approval. Cancel exits
+without publishing.
 
 Share the editing flow with the host's `mbox pr edit` command. Open a
 Markdown file with the title in YAML frontmatter and the PR body below it.
