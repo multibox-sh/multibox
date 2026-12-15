@@ -45,10 +45,10 @@ except for some specialized areas.
 
 1. Human (with agent assistance) develops the specification of a feature
 2. Human creates a sandbox with a coding agent (`mbox sandbox create`)
-3. Code agent reads the description, and produces a draft change
-4. Human tests and reviews change within the sandbox, providing feedback to the agent
-5. Final change is filed as a PR on the forge (GitHub, etc.)
-6. A different human reviews the change and merges it (or requests changes)
+3. Agent commits the change and queues a **pull request proposal** for review
+4. Human tests the change in the sandbox, reviews the proposal on the host and gives the agent feedback
+5. Human files the approved proposal, opening a pull request on GitHub
+6. A different human reviews the pull request and merges it (or requests changes)
 
 ## License
 

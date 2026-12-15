@@ -37,8 +37,8 @@ mbox sandbox create -a claude -r multibox-sample first-recipe
 
 If you don't already have a fork of the `multibox-sample` repository,
 you will be prompted if you want to create one.
-If you say no, then PR creation will fail unless you create one manually.
-That's fine here, though feel free to create a fork and a PR - PRs will be closed automatically.
+If you skip this, you'll need a fork before you can open a pull request on GitHub.
+The sample repository closes pull requests automatically.
 
 After logging into Claude and going through the setup questions, prompt the agent to make a change:
 
@@ -58,10 +58,18 @@ and run:
 tuicr
 ```
 
-to examine the changes. Assuming you are happy with the result, ask Claude to file a PR.
+to examine the changes. When you're ready, ask Claude to queue a
+**pull request proposal** for review on the host.
 
 ```
-> Please file a PR for the recipe
+> Please queue a proposal for the tomato soup recipe.
 ```
 
-MultiBox will use the `gh` client outside the sandbox to file a PR with the changes.
+On the host, review the proposal and file it when you're happy with it.
+
+```sh
+mbox pr review first-recipe.sample-first-recipe
+mbox pr file first-recipe.sample-first-recipe
+```
+
+Choosing **File** opens a pull request on GitHub using your host `gh` login.

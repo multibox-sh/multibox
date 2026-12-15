@@ -31,6 +31,11 @@ there. The other chapters describe the next release, v0.2; where they get
 ahead of the code, the difference is in GitHub issues in the v0.2
 milestone.
 
+Use `Proposal` for the local object in code, including protocol types and
+messages. In user docs, introduce it as a *pull request proposal*, then use
+*proposal*. Use *pull request* (PR) for the GitHub object created or updated
+when a proposal is filed. GitLab calls its remote object a *merge request*.
+
 `docs/development/architecture.md` is a high-level overview of the
 components, filesystem layout and concurrency; keep it up to date when
 changing any of those.
