@@ -21,10 +21,11 @@ use super::{
     validate_slug, write_record,
 };
 use crate::config::Config;
+use crate::daemon::log;
 use crate::daemon::protocol::{Created, NetVm, VmInfo, VmOptions, WATCH_INTERVAL, format_mib};
-use crate::daemon::{log, registry};
 use crate::openshell;
 use crate::paths::{Dirs, now};
+use crate::sandbox::registry;
 use crate::vmimage;
 
 /// Progress for the user, sent to the client.

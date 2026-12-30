@@ -20,14 +20,6 @@ use crate::exec::{find_exe, run};
 use crate::openshell::list_sandboxes;
 use crate::paths::{Dirs, now, read_json, write_json};
 
-/// Environment variable with the daemon's address, for clients in a sandbox.
-pub const ADDR_ENV: &str = "MBOX_DAEMON_ADDR";
-/// Environment variable with the sandbox's token.
-pub const TOKEN_ENV: &str = "MBOX_DAEMON_TOKEN";
-/// The host, as seen from a sandbox. (`host.containers.internal` is in the
-/// sandbox's `/etc/hosts`, so network policy can't match it by name.)
-pub const SANDBOX_HOST: &str = "host.openshell.internal";
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registration {
     /// The sandbox's name.

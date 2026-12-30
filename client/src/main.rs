@@ -34,12 +34,10 @@ use clap::{Args, Parser, Subcommand};
 use serde::de::DeserializeOwned;
 
 use protocol::{
-    Created, Envelope, ImageSummary, PROTOCOL_VERSION, REPLY_TIMEOUT, Reply, Request, VmInfo,
-    VmOptions, build_id, parse_size_mib, read_line, write_line, write_token,
+    ADDR_ENV, Created, Envelope, ImageSummary, PROTOCOL_VERSION, REPLY_TIMEOUT, Reply, Request,
+    TOKEN_ENV, VmInfo, VmOptions, build_id, parse_size_mib, read_line, write_line, write_token,
 };
 
-const ADDR_ENV: &str = "MBOX_DAEMON_ADDR";
-const TOKEN_ENV: &str = "MBOX_DAEMON_TOKEN";
 const DOMAIN: &str = "mbox.test";
 
 #[derive(Parser)]

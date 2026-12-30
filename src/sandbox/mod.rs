@@ -1,4 +1,6 @@
-//! Creating sandboxes.
+//! Sandbox creation and registration.
+
+pub(crate) mod registry;
 
 use std::collections::HashSet;
 use std::io::IsTerminal;
@@ -12,8 +14,7 @@ use crate::agent::AgentType;
 use crate::argv;
 use crate::config::Config;
 use crate::connect;
-use crate::daemon::protocol::DAEMON_PORT;
-use crate::daemon::registry;
+use crate::daemon::protocol::{ADDR_ENV, DAEMON_PORT, TOKEN_ENV};
 use crate::exec::{Argv, command, echo, find_exe, hold, mbox_exe, run};
 use crate::feature::{self, Feature};
 use crate::image::{ENTRYPOINT, ensure_image};
@@ -23,6 +24,10 @@ use crate::paths::Dirs;
 use crate::project::Spec;
 use crate::repo;
 use crate::vm::cloudinit::fedora_mirror;
+
+/// The host, as seen from a sandbox. (`host.containers.internal` is in the
+/// sandbox's `/etc/hosts`, so network policy can't match it by name.)
+const SANDBOX_HOST: &str = "host.openshell.internal";
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const READY_POLL: Duration = Duration::from_secs(2);
@@ -87,14 +92,14 @@ pub fn create_argv(
             ("GIT_COMMITTER_EMAIL", id.email.as_str()),
         ]);
     }
-    let daemon_addr = format!("{}:{}", registry::SANDBOX_HOST, daemon.port);
+    let daemon_addr = format!("{}:{}", SANDBOX_HOST, daemon.port);
     env.extend([
         ("SBOX_AGENT", agent_type),
         ("SBOX_INFERENCE", inference),
         ("SBOX_REPO", repo_url),
         ("SBOX_TASK", spec.slug.as_str()),
-        (registry::ADDR_ENV, daemon_addr.as_str()),
-        (registry::TOKEN_ENV, daemon.token.as_str()),
+        (ADDR_ENV, daemon_addr.as_str()),
+        (TOKEN_ENV, daemon.token.as_str()),
     ]);
     let mut args = argv![
         openshell,
