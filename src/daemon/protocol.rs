@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on incompatible changes; the daemon refuses other versions.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Requests are small; don't read unbounded lines.
 const MAX_LINE: u64 = 64 * 1024;
 /// Tokens are 64 hex digits; allow some slack, but not much, since the
@@ -72,6 +72,11 @@ pub struct Envelope {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Request {
+    /// Host only. Register the sandbox returned by OpenShell. Returns [`RegistrationResult`].
+    RegisterSandbox {
+        registration: Registration,
+        phase: String,
+    },
     /// Returns [`Vec<VmInfo>`].
     List,
     /// The images VMs can be created from. Returns [`Vec<ImageSummary>`].
@@ -127,6 +132,31 @@ pub enum Request {
     Shutdown,
     /// Returns [`Status`].
     Status,
+}
+
+/// A sandbox's durable identity, token hash, and configuration references.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registration {
+    pub name: String,
+    // Older on-disk records can lack an ID. They never owned VMs.
+    #[serde(default)]
+    pub sandbox_id: String,
+    pub token_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegistrationResult {
+    Registered,
+    /// The lifecycle worker still owns cleanup of this ID.
+    Busy {
+        sandbox_id: String,
+    },
 }
 
 /// Settings for a new VM; unset ones get the daemon's defaults.

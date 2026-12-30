@@ -1,11 +1,14 @@
-//! Sandbox creation and registration.
+//! Sandbox creation, registration and lifecycle tracking.
 
+pub mod lifecycle;
 pub(crate) mod registry;
 
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -13,7 +16,10 @@ use crate::agent::AgentType;
 use crate::argv;
 use crate::config::Config;
 use crate::connect;
-use crate::daemon::protocol::{ADDR_ENV, DAEMON_PORT, TOKEN_ENV};
+use crate::daemon::client::host_request;
+use crate::daemon::protocol::{
+    ADDR_ENV, DAEMON_PORT, Registration, RegistrationResult, Request, Status, TOKEN_ENV,
+};
 use crate::exec::{Argv, command, echo, find_exe, hold, mbox_exe, run};
 use crate::feature::{self, Feature};
 use crate::image::{ENTRYPOINT, ensure_image};
@@ -106,6 +112,8 @@ pub fn create_argv(
         policy,
         "--detach",
         "--tty",
+        "-o",
+        "json",
     ];
     if let Some(repo) = &spec.repo {
         args.extend(argv!["--provider", repo::provider_name(&repo.name)]);
@@ -176,6 +184,55 @@ pub enum Attach {
     Detach,
 }
 
+/// The fields of the detached create response used by the daemon.
+#[derive(serde::Deserialize)]
+struct CreatedSandbox {
+    name: String,
+    id: String,
+    phase: String,
+}
+
+fn created_sandbox(output: &[u8], name: &str) -> Result<CreatedSandbox> {
+    let created: CreatedSandbox = serde_json::from_slice(output)
+        .context("Can't read the sandbox identity from OpenShell's create response")?;
+    if created.name != name || created.id.is_empty() || created.phase.is_empty() {
+        bail!(
+            "Expected a sandbox named '{name}' with an ID and phase in the OpenShell create response"
+        );
+    }
+    Ok(created)
+}
+
+/// Only a previous owner's cleanup is retriable. Each attempt uses the ID
+/// from create, even if the name has since changed hands in OpenShell.
+fn register_created(dirs: &Dirs, reg: Registration, phase: String) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut announced = false;
+    loop {
+        let request = Request::RegisterSandbox {
+            registration: reg.clone(),
+            phase: phase.clone(),
+        };
+        match host_request(dirs, request)? {
+            RegistrationResult::Registered => return Ok(()),
+            RegistrationResult::Busy { sandbox_id } => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    bail!("Timed out waiting for cleanup of the previous sandbox ({sandbox_id})");
+                }
+                if !announced {
+                    eprintln!(
+                        "Waiting for the daemon to clean up the previous '{}' ({sandbox_id})",
+                        reg.name
+                    );
+                    announced = true;
+                }
+                std::thread::sleep(Duration::from_secs(5).min(remaining));
+            }
+        }
+    }
+}
+
 /// Create the sandbox and attach to its main process if requested.
 pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     // Attached without a terminal, openshell would wait for good: the main
@@ -219,18 +276,10 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     } else {
         Some(git_identity()?)
     };
-    // The registry is on disk, so the daemon needn't be running for this.
-    let agent = spec.chosen_agent();
-    let uses = registry::Uses {
-        repo: spec.repo.as_ref().map(|r| r.name.clone()),
-        agent: agent.map(|a| a.name.clone()),
-        provider: agent
-            .and_then(|a| a.provider.as_ref())
-            .map(|p| p.name.clone()),
-    };
+    let _: Status = host_request(&dirs, Request::Status)?;
     let daemon = DaemonAccess {
         port: DAEMON_PORT,
-        token: registry::register(&dirs, &spec.name(), uses)?,
+        token: registry::new_token()?,
     };
     let name = spec.name();
     let args = create_argv(
@@ -242,7 +291,14 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
         &daemon,
     );
     echo(&redact(&args, &daemon.token));
-    let status = command(&args).status().context("Failed to run openshell")?;
+    // exec::run includes the unredacted argv in its errors. Create also needs
+    // to show progress on stderr while keeping the JSON response private.
+    let output = command(&args)
+        .stderr(Stdio::inherit())
+        .stdin(Stdio::inherit())
+        .output()
+        .context("Failed to run openshell sandbox create")?;
+    let status = output.status;
     drop(policy);
     if !status.success() {
         let code = status
@@ -254,6 +310,33 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
         }
         return Ok(code);
     }
+
+    let created = created_sandbox(&output.stdout, &name).with_context(|| {
+        format!(
+            "OpenShell reported success for '{name}', but mbox could not register it. \
+         Inspect it with 'openshell sandbox get {name}' and remove it with \
+         'openshell sandbox delete {name}' if needed"
+        )
+    })?;
+    let agent = spec.chosen_agent();
+    let reg = Registration {
+        name: created.name,
+        sandbox_id: created.id.clone(),
+        token_sha256: registry::token_hash(&daemon.token),
+        repo: spec.repo.as_ref().map(|r| r.name.clone()),
+        agent: agent.map(|a| a.name.clone()),
+        provider: agent
+            .and_then(|a| a.provider.as_ref())
+            .map(|p| p.name.clone()),
+    };
+    register_created(&dirs, reg, created.phase).with_context(|| {
+        format!(
+            "OpenShell created sandbox '{name}' ({}), but mbox could not confirm registration. \
+         Inspect it with 'openshell sandbox get {name}' and remove it with \
+         'openshell sandbox delete {name}' if needed",
+            created.id
+        )
+    })?;
 
     if attach == Attach::Detach {
         println!("Connect with: mbox connect {name}");
@@ -276,6 +359,23 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
 mod tests {
     use super::*;
     use crate::exec::display;
+
+    #[test]
+    fn create_response_requires_the_named_sandbox_id_and_phase() {
+        let good = br#"{"name":"x","id":"id-1","phase":"Ready","extra":0}"#;
+        assert_eq!(created_sandbox(good, "x").unwrap().id, "id-1");
+        assert!(created_sandbox(good, "y").is_err());
+        for output in [
+            "",
+            "nope",
+            "{}",
+            r#"{"name":"x","phase":"Ready"}"#,
+            r#"{"name":"x","id":"","phase":"Ready"}"#,
+            r#"{"name":"x","id":"id-1"}"#,
+        ] {
+            assert!(created_sandbox(output.as_bytes(), "x").is_err());
+        }
+    }
 
     #[test]
     fn login_policies() {
@@ -325,7 +425,7 @@ mod tests {
         assert_eq!(
             display(&args),
             "openshell sandbox create --from localhost/mbox-linux-mcp-server-claude-code \
-             --policy /p/mcp-fix.yaml --detach --tty --provider github-linux-mcp-server --provider enmaas \
+             --policy /p/mcp-fix.yaml --detach --tty -o json --provider github-linux-mcp-server --provider enmaas \
              --env 'GIT_AUTHOR_NAME=A B' --env GIT_AUTHOR_EMAIL=a@example.com \
              --env 'GIT_COMMITTER_NAME=A B' --env GIT_COMMITTER_EMAIL=a@example.com \
              --env SBOX_AGENT=claude-code --env SBOX_INFERENCE=redhat-enmaas \

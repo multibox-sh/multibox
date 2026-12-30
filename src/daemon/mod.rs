@@ -2,19 +2,18 @@
 //!
 //! It listens on a unix socket in the runtime directory (whose 0700 mode is
 //! the access control) for the host, and on a TCP port for sandboxes, which
-//! authenticate with their token (see [`registry`]). It serves one request
+//! authenticate with their token (see [`SandboxTable`]). It serves one request
 //! per connection (see [`protocol`]), each on its own thread. When it exits, on SIGTERM, SIGINT
 //! or SIGHUP or a [`Request::Shutdown`], it stops all its VMs first. At
 //! startup it stops VMs left behind by a daemon that crashed.
 //!
-//! `mbox daemon run` and `mbox vm` commands start it in the background
+//! `mbox sandbox create`, `mbox daemon run` and `mbox vm` commands start it in the background
 //! (detached, logging to `daemon.log`); `mbox daemon run --foreground` runs
 //! it in the foreground.
 
 pub mod client;
 pub mod conn;
 pub mod protocol;
-use crate::sandbox::registry;
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -31,6 +30,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::paths::Dirs;
+use crate::sandbox::lifecycle::{self, SandboxTable};
 use crate::vm::manager::{Manager, Scope};
 use conn::Conn;
 use protocol::{
@@ -40,8 +40,6 @@ use protocol::{
 
 /// How long a client has to send its token and request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often to look for sandboxes that are gone.
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Log a line to the daemon's stderr (its log file when started in the
 /// background).
@@ -80,20 +78,20 @@ pub fn run(dirs: Dirs) -> Result<()> {
     // Bind TCP before publishing the host socket used to detect daemon startup.
     let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, DAEMON_PORT))
         .with_context(|| format!("Can't listen on port {DAEMON_PORT}"))?;
-    let mgr = Manager::new(dirs);
-    mgr.stop_orphans()?;
+    let mut sandboxes = SandboxTable::load(&dirs)?;
+    sandboxes.reconcile_at_startup()?;
+    let sandboxes = Arc::new(sandboxes);
+    let mgr = Manager::new(dirs, sandboxes.clone());
+    mgr.startup()?;
     let listener =
         UnixListener::bind(&sock).with_context(|| format!("Can't listen on {}", sock.display()))?;
+    lifecycle::start_reconciliation(sandboxes.clone(), mgr.clone());
     log!("Listening on port {DAEMON_PORT}");
     {
         let mgr = mgr.clone();
+        let sandboxes = sandboxes.clone();
         let sock = sock.clone();
-        std::thread::spawn(move || serve_tcp(tcp, mgr, sock));
-    }
-
-    {
-        let mgr = mgr.clone();
-        std::thread::spawn(move || reconcile_loop(&mgr));
+        std::thread::spawn(move || serve_tcp(tcp, sandboxes, mgr, sock));
     }
 
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
@@ -113,9 +111,10 @@ pub fn run(dirs: Dirs) -> Result<()> {
         match conn {
             Ok(stream) => {
                 let mgr = mgr.clone();
+                let sandboxes = sandboxes.clone();
                 let sock = sock.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = handle_unix(stream, &mgr, &sock) {
+                    if let Err(e) = handle_unix(stream, &sandboxes, &mgr, &sock) {
                         log!("Connection failed: {e:#}");
                     }
                 });
@@ -127,41 +126,23 @@ pub fn run(dirs: Dirs) -> Result<()> {
     Ok(())
 }
 
-/// Now and then, stop the VMs of sandboxes that aren't Ready and delete
-/// those of sandboxes that are gone (see [`Manager::reconcile`]).
-fn reconcile_loop(mgr: &Manager) {
-    let mut last_error = None;
-    loop {
-        let result = mgr.has_sandbox_state().and_then(|any| {
-            if !any {
-                return Ok(());
-            }
-            let openshell = crate::exec::find_exe("openshell")?;
-            mgr.reconcile(&crate::openshell::list_sandboxes(&openshell)?)
-        });
-        // Report a persistent problem once, not every time.
-        let error = result.err().map(|e| format!("{e:#}"));
-        if let Some(e) = &error
-            && error != last_error
-        {
-            log!("Can't check the state of sandboxes: {e}");
-        }
-        last_error = error;
-        std::thread::sleep(RECONCILE_INTERVAL);
-    }
-}
-
-fn serve_tcp(listener: TcpListener, mgr: Arc<Manager>, sock: PathBuf) {
+fn serve_tcp(
+    listener: TcpListener,
+    sandboxes: Arc<SandboxTable>,
+    mgr: Arc<Manager>,
+    sock: PathBuf,
+) {
     for conn in listener.incoming() {
         match conn {
             Ok(stream) => {
+                let sandboxes = sandboxes.clone();
                 let mgr = mgr.clone();
                 let sock = sock.clone();
                 std::thread::spawn(move || {
                     let peer = stream
                         .peer_addr()
                         .map_or_else(|_| "?".into(), |a| a.to_string());
-                    if let Err(e) = handle_tcp(stream, &mgr, &sock) {
+                    if let Err(e) = handle_tcp(stream, &sandboxes, &mgr, &sock) {
                         log!("Connection from {peer} failed: {e:#}");
                     }
                 });
@@ -171,15 +152,27 @@ fn serve_tcp(listener: TcpListener, mgr: Arc<Manager>, sock: PathBuf) {
     }
 }
 
-fn handle_unix(stream: UnixStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
+fn handle_unix(
+    stream: UnixStream,
+    sandboxes: &SandboxTable,
+    mgr: &Arc<Manager>,
+    sock: &Path,
+) -> Result<()> {
     let conn = Conn::Unix(stream);
     let reader = BufReader::new(conn.try_clone()?);
-    handle(conn, reader, Scope::Host, mgr, sock)
+    handle(conn, reader, Scope::Host, sandboxes, mgr, sock)
 }
 
 /// A connection from a sandbox: check its token before anything else.
-fn handle_tcp(stream: TcpStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
+fn handle_tcp(
+    stream: TcpStream,
+    sandboxes: &SandboxTable,
+    mgr: &Arc<Manager>,
+    sock: &Path,
+) -> Result<()> {
     stream.set_nodelay(true)?;
+    // A peer that stops reading must eventually release its registration.
+    stream.set_write_timeout(Some(LINK_TIMEOUT))?;
     let conn = Conn::Tcp(stream);
     conn.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     let mut reader = BufReader::new(conn.try_clone()?);
@@ -198,18 +191,18 @@ fn handle_tcp(stream: TcpStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> 
             e
         }
     })?;
-    let sandbox = match registry::authenticate(mgr.dirs(), &token) {
-        Ok(Some(sandbox)) => sandbox,
-        Ok(None) => {
-            refuse(&mut writer, "Invalid token".into())?;
-            anyhow::bail!("invalid token");
-        }
-        Err(e) => {
-            log!("Authenticating a sandbox: {e:#}");
-            return refuse(&mut writer, format!("{e:#}"));
-        }
+    let Some(auth) = sandboxes.authenticate(&token) else {
+        refuse(&mut writer, "Invalid token".into())?;
+        anyhow::bail!("invalid token");
     };
-    handle(conn, reader, Scope::Sandbox(sandbox), mgr, sock)
+    handle(
+        conn,
+        reader,
+        Scope::Sandbox(&auth.sandbox),
+        sandboxes,
+        mgr,
+        sock,
+    )
 }
 
 /// Stop all VMs, call `before_exit`, and exit.
@@ -229,6 +222,7 @@ fn handle(
     conn: Conn,
     mut reader: BufReader<Conn>,
     scope: Scope,
+    sandboxes: &SandboxTable,
     mgr: &Arc<Manager>,
     sock: &Path,
 ) -> Result<()> {
@@ -280,7 +274,10 @@ fn handle(
         });
     }
     if let Scope::Sandbox(sandbox) = &scope {
-        if matches!(env.request, Request::Shutdown | Request::Status) {
+        if matches!(
+            env.request,
+            Request::Shutdown | Request::Status | Request::RegisterSandbox { .. }
+        ) {
             return send(&Reply::Error {
                 message: "Not allowed from a sandbox".into(),
             });
@@ -333,6 +330,7 @@ fn handle(
             });
             let mut writer = conn.try_clone()?;
             mgr.watch(scope, |vms| write_line(&mut writer, &vms));
+            let _ = conn.shutdown(Shutdown::Both);
             Ok(())
         }
         Request::Network { slug } => {
@@ -358,6 +356,10 @@ fn handle(
                 let _ = finish(ok(()));
             })
         }
+        Request::RegisterSandbox {
+            registration,
+            phase,
+        } => finish(sandboxes.register(registration, phase).and_then(ok)),
         Request::List => finish(mgr.list(scope).and_then(ok)),
         Request::ListImages => finish(crate::vmimage::summaries(mgr.dirs()).and_then(ok)),
         Request::Status => finish(ok(Status {

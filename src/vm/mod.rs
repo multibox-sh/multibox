@@ -263,16 +263,20 @@ fn validate_key(key: &str) -> Result<()> {
     }
 }
 
-/// All VMs, sorted by name. Unreadable records are reported and skipped.
-pub fn records(dirs: &Dirs) -> Result<Vec<VmRecord>> {
+fn vm_entries(dirs: &Dirs) -> Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>> {
     let vms = dirs.vms();
     let entries = match fs::read_dir(&vms) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e).with_context(|| format!("Can't read {}", vms.display())),
     };
+    Ok(entries.into_iter().flatten())
+}
+
+/// All VMs, sorted by name. Unreadable records are reported and skipped.
+pub fn records(dirs: &Dirs) -> Result<Vec<VmRecord>> {
     let mut records = vec![];
-    for entry in entries {
+    for entry in vm_entries(dirs)? {
         let path = entry?.path().join(RECORD);
         match read_json::<VmRecord>(&path) {
             Ok(Some(rec)) => records.push(rec),

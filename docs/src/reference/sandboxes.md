@@ -7,7 +7,8 @@ new branch named after the task, and a coding agent is started there.
 
 The sandbox's image and policy are generated from its [features](repository-features.md),
 and it gets the repository's GitHub token and its [agent's](agents.md) inference provider, if
-it has one. It can create [virtual machines](virtual-machines.md#vms-in-a-sandbox) of its own.
+it has one. Retrieve its active policy with `openshell sandbox get <name> --policy-only`.
+It can create [virtual machines](virtual-machines.md#vms-in-a-sandbox) of its own.
 
 Once created, a sandbox is an ordinary OpenShell sandbox, and is otherwise managed with
 `openshell sandbox` commands.
@@ -43,6 +44,12 @@ whatever was given on the command line; it doesn't support `--no-repo`.
 
 Without `--detach`, a terminal is needed. Creating the sandbox's image can take some
 minutes the first time, or after its features change (see [Images](repository-features.md#images)).
+
+The CLI starts or contacts the local daemon, then asks OpenShell to create the sandbox.
+It registers the ID returned by OpenShell before attaching or printing the connect command.
+If creation succeeds but registration fails, the sandbox stays in OpenShell. Inspect it
+with `openshell sandbox get <name>` and delete it with `openshell sandbox delete <name>`
+before retrying creation.
 
 ### `sandbox build-image` {#sandbox-build-image}
 
@@ -146,9 +153,10 @@ to end the agent, then continue the conversation from the menu.
 ## Deleting a sandbox
 
 Delete a sandbox with `openshell sandbox delete <name>`. The [daemon](daemon.md) then
-deletes its VMs (see [Lifecycle](virtual-machines.md#lifecycle)).
-
-Retrieve the active network policy with `openshell sandbox get <name> --policy-only`.
+deletes its VMs and releases the registration. If you recreate the sandbox under the
+same name before cleanup finishes, `mbox sandbox create` waits up to two minutes for
+the old registration to clear. This also applies to a sandbox that never made a daemon
+request. See [VM lifecycle](virtual-machines.md#lifecycle).
 
 ## Files
 

@@ -214,7 +214,8 @@ The sandbox's image includes the `*.mbox.test` ssh configuration, and the sandbo
 own ssh key (`~/.ssh/id_ed25519` in the sandbox, generated on first use) is the authorized key
 in its VMs. The agent's instructions in the sandbox describe how to use VMs.
 
-The daemon must already be running on the host: a sandbox can't start it.
+`mbox sandbox create` starts the host daemon. If it stops later, restart it on the host
+with `mbox daemon run`.
 
 ### How it works
 
@@ -246,10 +247,17 @@ while the sandbox's network agent is running.)
 
 ### Lifecycle
 
-Every 30 seconds while it runs, the daemon checks the state of sandboxes that have VMs:
+Before accepting requests, the daemon checks registered sandboxes with OpenShell.
+It stops any VMs left running by the previous daemon and deletes the disks of sandbox VMs
+whose owner is no longer registered. If OpenShell is unavailable, the daemon keeps
+the registrations and retries on its next poll.
+
+Once running, the daemon waits 30 seconds between checks.
 
 - The VMs of a sandbox that isn't Ready (stopped, failed, ...) are stopped. Their disks are kept.
-- The VMs of a sandbox that has been deleted are deleted.
+- Once the daemon observes the sandbox is no longer Ready, new starts fail.
+- When a sandbox disappears, the daemon refuses new requests from it. Once its
+  authenticated requests have finished, a poll deletes its VMs and releases its name.
 
 ### Limits {#sandbox-vm-limits}
 

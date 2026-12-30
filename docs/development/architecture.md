@@ -43,12 +43,13 @@ process and talk to external programs (always through `src/exec.rs`):
 - **Sandbox creation** (`project.rs`, `sandbox/mod.rs`, `feature.rs`,
   `image.rs`): a sandbox's repository, agent and options are resolved into
   a list of features; the features generate a Containerfile and an
-  OpenShell network policy. The image is built with podman (skipped if one
-  with the same context hash exists), a daemon token is registered, and
-  `openshell sandbox create --detach --tty` starts it using a temporary
-  policy file. The CLI then attaches if requested. The image's entrypoint
-  (`containers/sandbox/entrypoint.sh`) clones the repository and runs the
-  agent in a loop.
+  OpenShell network policy. The CLI builds the image with podman if its
+  context changed, then contacts the local daemon before creating the
+  sandbox. It passes a fresh token and temporary policy file to
+  `openshell sandbox create --detach --tty -o json`. The entrypoint can
+  already be running when create returns. The CLI registers the returned
+  ID, name and phase, token hash and configuration references over the
+  Unix socket, then attaches if requested.
 - **Interactive use** (`connect.rs`, `tui/`, `kitty.rs`, `list.rs`):
   `mbox connect` attaches to a sandbox's main process or a shell in a
   sandbox or VM; `mbox select` is a full-screen picker and create form;
@@ -61,7 +62,7 @@ process and talk to external programs (always through `src/exec.rs`):
 The CLI doesn't run VMs itself, and is the only part that touches
 OpenShell providers, podman and kitty.
 
-### The daemon (`src/daemon/`, `src/vm/`)
+### The daemon (`src/daemon/`, `src/sandbox/`, `src/vm/`)
 
 `mbox daemon run`: one per user, the parent process of every VM.
 
@@ -70,13 +71,16 @@ OpenShell providers, podman and kitty.
   final reply; after which some requests turn the connection into a raw
   stream (to a VM port, or a VM's network link). `PROTOCOL_VERSION` makes
   mismatched clients fail clearly.
-- **Access** (`daemon/mod.rs`, `sandbox/registry.rs`): a unix socket in a
+- **Access** (`daemon/mod.rs`, `sandbox/lifecycle.rs`): a unix socket in a
   0700 directory for the host (`Scope::Host`, all VMs), and a TCP port for
   sandboxes, which must send their token first (`Scope::Sandbox`, only
   their own VMs, with quotas). Everything from a sandbox is untrusted.
-- **VM manager** (`vm/manager.rs`): create, start, stop, restart, set,
-  delete; quotas; and a reconcile loop that stops the VMs of sandboxes that
-  aren't Ready and deletes those of sandboxes that are gone.
+- **Sandbox table** (`sandbox/lifecycle.rs`): the daemon tracks each
+  registered owner, its observed phase and its authenticated requests.
+  Token checks and repository quota lookups use this table.
+- **VM manager** (`vm/manager.rs`): creates, starts, configures, stops
+  and deletes VMs and enforces quotas. A phase change out of Ready stops
+  the owner's VMs. Removal deletes their disks.
 - **Hypervisor backends** (`vm/machine.rs`, `vm/krunkit.rs`, `vm/qemu.rs`):
   krunkit (macOS default) and qemu (Linux, experimental on macOS). Every
   VM has the same shape: a hypervisor process whose virtio-net is one end
@@ -130,7 +134,7 @@ State that multibox maintains, which the user doesn't edit:
 | `images/<name>.json` | CLI | Which stored file an image name points to |
 | `images/<sha256>/` | CLI | An image file (read-only), and its raw conversion |
 | `vms/<vm>/` | daemon | A VM: `vm.json` (its record), disk, cloud-init ISO, logs (`serial.log`, backend and gvproxy logs), and `running.json` while it runs |
-| `sandboxes/<sandbox>.json` | CLI creates, daemon updates and removes | A sandbox's registration: token hash, repository, OpenShell id |
+| `sandboxes/<sandbox>.json` | daemon | OpenShell name and ID, token hash, repository, agent and provider |
 | `build/<image>/` | CLI | The build context a sandbox image was last built from |
 | `daemon.log` | daemon | The log of a daemon started in the background |
 
@@ -168,9 +172,21 @@ Blocking I/O and OS threads throughout; there is no async runtime.
   does the work, sending progress as it goes, plus a keepalive thread
   writing to the same connection (replies go through a mutex). Streams
   (VM ports) use a thread per direction.
-- **Background threads**: the TCP listener, the reconcile loop (every
-  30 s, using `openshell sandbox list`), and a signal handler that shuts
-  everything down.
+- At startup the daemon loads the registry, sets phases from OpenShell
+  and drops stale owners. If OpenShell is unavailable it retains the
+  registrations for the next poll. The VM manager then stops orphaned
+  hypervisors and deletes VMs whose owners are absent from the table.
+- One lifecycle worker polls OpenShell every 30 seconds while the table
+  has entries. It snapshots the owners before the list call so a new
+  registration cannot be retired by an older observation. Under the
+  table mutex it records phase changes and marks missing owners as
+  retiring. Each authenticated request holds a reference until it
+  finishes, and a retiring owner refuses new requests. Its watch ends
+  on the next watch update.
+- The worker delivers phase changes and removals to the VM manager in
+  sequence, outside the mutex. Phase changes can stop VMs while requests
+  are active. Once an absent owner has no requests left, a successful
+  cleanup releases the name. Failed callbacks are retried on a later poll.
 - **Per VM**: a reaper thread that waits for the hypervisor to exit and
   removes the VM from the table of running VMs, so the table is always the
   truth; and relay threads moving frames between the VM and gvproxy,
@@ -184,15 +200,16 @@ Blocking I/O and OS threads throughout; there is no async runtime.
   condition variable wake the sandboxes' watch requests when VMs start or
   exit. Shutdown, startup and reconciling act on many VMs at once with
   scoped threads.
-- **Single instance**: an exclusive `flock` on `daemon.lock`. At startup,
-  the daemon stops VMs that a crashed daemon left behind (from their
-  `running.json`).
+- **Single instance**: an exclusive `flock` on `daemon.lock`.
 
 ### Between processes
 
-- Host CLI commands don't lock against each other: files are replaced
-  atomically, and the last writer wins (e.g. two concurrent edits of
-  `multibox.toml`).
+- CLI edits to `multibox.toml` use atomic replacement. Concurrent
+  edits use the last writer's version.
+- The daemon is the sole writer of `sandboxes/`. Under the table mutex
+  it atomically writes a complete registration before publishing the
+  owner in memory. The host CLI reads these records and matches both
+  name and ID in OpenShell when checking agent and provider usage.
 - The daemon owns `vms/`; host commands read VM records but change VMs
   only through daemon requests.
 - Sandbox state is OpenShell's. multibox doesn't watch it continuously:
