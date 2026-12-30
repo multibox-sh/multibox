@@ -76,22 +76,19 @@ pub fn run(dirs: Dirs) -> Result<()> {
         daemon_build(),
         std::process::id()
     );
-    let port = DAEMON_PORT;
+    // Sandboxes reach the host through podman's network and authenticate by token.
+    // Bind TCP before publishing the host socket used to detect daemon startup.
+    let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, DAEMON_PORT))
+        .with_context(|| format!("Can't listen on port {DAEMON_PORT}"))?;
     let mgr = Manager::new(dirs);
     mgr.stop_orphans()?;
     let listener =
         UnixListener::bind(&sock).with_context(|| format!("Can't listen on {}", sock.display()))?;
-    // Bound to all addresses: sandboxes reach the host through podman's
-    // network, and the token is the access control (see the design doc).
-    // Without it, host VMs still work.
-    match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
-        Ok(tcp) => {
-            log!("Listening on port {port}");
-            let mgr = mgr.clone();
-            let sock = sock.clone();
-            std::thread::spawn(move || serve_tcp(tcp, mgr, sock));
-        }
-        Err(e) => log!("Can't listen on port {port}, so sandboxes can't use VMs: {e}"),
+    log!("Listening on port {DAEMON_PORT}");
+    {
+        let mgr = mgr.clone();
+        let sock = sock.clone();
+        std::thread::spawn(move || serve_tcp(tcp, mgr, sock));
     }
 
     {

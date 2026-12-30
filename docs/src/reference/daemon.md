@@ -77,8 +77,8 @@ user can access.
 Sandboxes reach it over TCP, on port 29348 of the host (`host.openshell.internal` from the sandbox).
 Each sandbox authenticates with a token that `mbox sandbox create` generates for it and passes in its
 environment; a token only gives access to its own sandbox's VMs.
-The daemon listens on port 29348 on all addresses, and if it can't, sandboxes can't use VMs
-(host VMs still work).
+Startup requires both the host Unix socket and port 29348 on all addresses. A bind
+failure exits the daemon and identifies the listener in its log.
 
 ## Files
 
