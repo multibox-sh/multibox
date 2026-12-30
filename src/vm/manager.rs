@@ -457,11 +457,9 @@ impl Manager {
         cpus: Option<u32>,
         say: Say,
     ) -> Result<bool> {
-        let mut rec = self.resolve(scope, name)?;
-        let lock = self.op_lock(&rec.slug);
+        let lock = self.op_lock(&scope.key(name)?);
         let _guard = lock.lock().unwrap();
-        // Re-read under the lock.
-        rec = self.resolve(scope, name)?;
+        let mut rec = self.resolve(scope, name)?;
         let memory_mib = memory_mib.unwrap_or(rec.memory_mib);
         let cpus = cpus.unwrap_or(rec.cpus);
         check_resources(memory_mib, cpus)?;
@@ -549,9 +547,9 @@ impl Manager {
     }
 
     pub fn start(self: &Arc<Self>, scope: &Scope, name: &str, say: Say) -> Result<()> {
-        let rec = self.resolve(scope, name)?;
-        let lock = self.op_lock(&rec.slug);
+        let lock = self.op_lock(&scope.key(name)?);
         let _guard = lock.lock().unwrap();
+        let rec = self.resolve(scope, name)?;
         self.start_locked(&rec, name, say)
     }
 
@@ -568,9 +566,9 @@ impl Manager {
     }
 
     pub fn stop(&self, scope: &Scope, name: &str, say: Say) -> Result<()> {
-        let rec = self.resolve(scope, name)?;
-        let lock = self.op_lock(&rec.slug);
+        let lock = self.op_lock(&scope.key(name)?);
         let _guard = lock.lock().unwrap();
+        let rec = self.resolve(scope, name)?;
         self.stop_locked(&rec.slug, name, say);
         Ok(())
     }
@@ -587,9 +585,9 @@ impl Manager {
     }
 
     pub fn restart(self: &Arc<Self>, scope: &Scope, name: &str, say: Say) -> Result<()> {
-        let rec = self.resolve(scope, name)?;
-        let lock = self.op_lock(&rec.slug);
+        let lock = self.op_lock(&scope.key(name)?);
         let _guard = lock.lock().unwrap();
+        let rec = self.resolve(scope, name)?;
         self.stop_locked(&rec.slug, name, say);
         self.start_locked(&rec, name, say)
     }
