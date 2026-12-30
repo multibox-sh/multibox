@@ -255,7 +255,8 @@ the registrations and retries on its next poll.
 Once running, the daemon waits 30 seconds between checks.
 
 - The VMs of a sandbox that isn't Ready (stopped, failed, ...) are stopped. Their disks are kept.
-- Once the daemon observes the sandbox is no longer Ready, new starts fail.
+- Once the daemon observes the sandbox is no longer Ready, new starts fail. A VM
+  that is still starting is stopped if its owner is no longer Ready when it launches.
 - When a sandbox disappears, the daemon refuses new requests from it. Once its
   authenticated requests have finished, a poll deletes its VMs and releases its name.
 

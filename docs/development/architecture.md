@@ -185,7 +185,8 @@ Blocking I/O and OS threads throughout; there is no async runtime.
   on the next watch update.
 - The worker delivers phase changes and removals to the VM manager in
   sequence, outside the mutex. Phase changes can stop VMs while requests
-  are active. Once an absent owner has no requests left, a successful
+  are active. A VM start rechecks its owner's phase after publishing the
+  running VM. Once an absent owner has no requests left, a successful
   cleanup releases the name. Failed callbacks are retried on a later poll.
 - **Per VM**: a reaper thread that waits for the hypervisor to exit and
   removes the VM from the table of running VMs, so the table is always the

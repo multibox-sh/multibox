@@ -540,29 +540,42 @@ impl Manager {
             self.notify();
             (child, relay, vm)
         };
-        say(&format!("Started VM ({} pid {})", rec.backend, vm.pid));
-
-        let mgr = self.clone();
-        let rec = rec.clone();
-        std::thread::spawn(move || {
-            let status = child.wait();
-            // The relay finishes once the VM's side of the network closes,
-            // after stopping gvproxy.
-            let _ = relay.join();
-            machine::clear_running(&mgr.dirs, &rec);
-            match status {
-                Ok(status) => log!("{}: {} exited ({status})", rec.slug, rec.backend),
-                Err(e) => log!("{}: waiting for {}: {e}", rec.slug, rec.backend),
-            }
-            {
-                let mut running = mgr.running.lock().unwrap();
-                if running.get(&rec.slug).is_some_and(|v| Arc::ptr_eq(v, &vm)) {
-                    running.remove(&rec.slug);
+        {
+            let mgr = self.clone();
+            let rec = rec.clone();
+            let vm = vm.clone();
+            std::thread::spawn(move || {
+                let status = child.wait();
+                // The relay finishes once the VM's side of the network closes,
+                // after stopping gvproxy.
+                let _ = relay.join();
+                machine::clear_running(&mgr.dirs, &rec);
+                match status {
+                    Ok(status) => log!("{}: {} exited ({status})", rec.slug, rec.backend),
+                    Err(e) => log!("{}: waiting for {}: {e}", rec.slug, rec.backend),
                 }
-            }
-            mgr.notify();
-            vm.mark_exited();
-        });
+                {
+                    let mut running = mgr.running.lock().unwrap();
+                    if running.get(&rec.slug).is_some_and(|v| Arc::ptr_eq(v, &vm)) {
+                        running.remove(&rec.slug);
+                    }
+                }
+                mgr.notify();
+                vm.mark_exited();
+            });
+        }
+
+        // Publish before checking the phase. A concurrent stop either sees
+        // this VM in the running map or has already changed its owner's phase.
+        if let Some(owner) = &rec.owner
+            && let Err(e) = self
+                .sandboxes
+                .check_ready(&owner.sandbox_name, &owner.sandbox_id)
+        {
+            stop_vm(&rec.slug, &vm);
+            return Err(e);
+        }
+        say(&format!("Started VM ({} pid {})", rec.backend, vm.pid));
         Ok(())
     }
 
@@ -786,7 +799,8 @@ impl Manager {
             .with_context(|| format!("VM '{name}' isn't networked through a sandbox"))
     }
 
-    /// Stop running VMs when their sandbox leaves Ready.
+    /// Stop running VMs when their sandbox leaves Ready. An in-flight launch
+    /// checks the owner's phase after inserting the VM into the running map.
     pub fn sandbox_phase_changed(&self, sandbox: &Sandbox, phase: &str) -> Result<()> {
         if phase == "Ready" {
             return Ok(());
