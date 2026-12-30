@@ -103,13 +103,12 @@ created without them.
 
 If `fedora.mirror` is set, image builds install packages from that mirror.
 
+Retrieve the active network policy with `openshell sandbox get <name> --policy-only`.
+
 ## Files
 
 `~/.local/share/multibox/build/<image>/`
 : The build context the image was last built from, including the generated `Containerfile`.
-
-`~/.local/share/multibox/policies/<sandbox>.yaml`
-: The OpenShell network policy generated for each sandbox.
 
 ## See also
 

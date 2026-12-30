@@ -3,10 +3,9 @@
 pub(crate) mod registry;
 
 use std::collections::HashSet;
-use std::io::IsTerminal;
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::io::{IsTerminal, Write};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -19,7 +18,7 @@ use crate::exec::{Argv, command, echo, find_exe, hold, mbox_exe, run};
 use crate::feature::{self, Feature};
 use crate::image::{ENTRYPOINT, ensure_image};
 use crate::kitty::{Kitty, SHELL_VAR};
-use crate::openshell::list_sandboxes;
+use crate::openshell::{self, list_sandboxes};
 use crate::paths::Dirs;
 use crate::project::Spec;
 use crate::repo;
@@ -28,9 +27,6 @@ use crate::vm::cloudinit::fedora_mirror;
 /// The host, as seen from a sandbox. (`host.containers.internal` is in the
 /// sandbox's `/etc/hosts`, so network policy can't match it by name.)
 const SANDBOX_HOST: &str = "host.openshell.internal";
-
-const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const READY_POLL: Duration = Duration::from_secs(2);
 
 pub struct Identity {
     pub name: String,
@@ -75,8 +71,7 @@ pub fn create_argv(
     policy: &Path,
     id: Option<&Identity>,
     daemon: &DaemonAccess,
-    attach: Attach,
-) -> Result<Argv> {
+) -> Argv {
     let repo_url = spec.repo.as_ref().map_or("", |r| r.url.as_str());
     let agent_type = spec.agent_type().map_or("", AgentType::as_str);
     // The agent's inference provider, if it has one; the entrypoint sets the
@@ -109,12 +104,9 @@ pub fn create_argv(
         format!("localhost/{image}"),
         "--policy",
         policy,
+        "--detach",
+        "--tty",
     ];
-    if attach == Attach::Detach {
-        // The main process (a shell or an agent) is interactive, and whoever
-        // connects later should find it on a terminal, not on pipes.
-        args.extend(argv!["--detach", "--tty"]);
-    }
     if let Some(repo) = &spec.repo {
         args.extend(argv!["--provider", repo::provider_name(&repo.name)]);
     }
@@ -133,7 +125,7 @@ pub fn create_argv(
         "--",
         ENTRYPOINT
     ]);
-    Ok(args)
+    args
 }
 
 /// The policy entries for `spec`'s agent's own login: only an agent
@@ -145,24 +137,24 @@ fn login_policy(spec: &Spec) -> &'static str {
     }
 }
 
-/// Write the policy for sandbox `spec` (kept in `policies/<name>.yaml` in
-/// the data directory, to look at) and return its path.
+/// Keep a private policy file alive until OpenShell has read it.
 fn write_policy(
-    dirs: &Dirs,
     spec: &Spec,
     features: &[&Feature],
     mirror: Option<&str>,
-) -> Result<PathBuf> {
-    let dir = dirs.data.join("policies");
-    std::fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
-    let path = dir.join(format!("{}.yaml", spec.name()));
+) -> Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::Builder::new()
+        .prefix("mbox-policy-")
+        .suffix(".yaml")
+        .tempfile()?;
     let text = feature::policy(
         features,
         login_policy(spec),
         mirror.and_then(feature::url_host),
     );
-    std::fs::write(&path, text).with_context(|| format!("Can't write {}", path.display()))?;
-    Ok(path)
+    file.write_all(text.as_bytes())
+        .context("Can't write sandbox policy")?;
+    Ok(file)
 }
 
 /// `args` with `secret` hidden, for showing.
@@ -170,39 +162,6 @@ fn redact(args: &Argv, secret: &str) -> Argv {
     args.iter()
         .map(|a| a.to_string_lossy().replace(secret, "<token>").into())
         .collect()
-}
-
-/// Wait for sandbox `name` to be Ready, then add a shell window to the kitty
-/// tab containing `window_id`.
-fn add_shell_when_ready(openshell: PathBuf, kitten: PathBuf, name: String, window_id: String) {
-    let Ok(mbox) = mbox_exe() else {
-        return;
-    };
-    let deadline = Instant::now() + READY_TIMEOUT;
-    while Instant::now() < deadline {
-        std::thread::sleep(READY_POLL);
-        let Ok(sandboxes) = list_sandboxes(&openshell) else {
-            continue;
-        };
-        match sandboxes
-            .iter()
-            .find(|s| s.name == name)
-            .map(|s| s.phase.as_str())
-        {
-            Some("Ready") => {
-                let kitty = Kitty { kitten: &kitten };
-                let _ = kitty.launch_window(
-                    &format!("window_id:{window_id}"),
-                    SHELL_VAR,
-                    &name,
-                    &crate::connect::sandbox_shell_argv(&mbox, &name),
-                );
-                return;
-            }
-            Some("Error") => return,
-            _ => {}
-        }
-    }
 }
 
 /// What `mbox sandbox create` does once the sandbox is created.
@@ -217,9 +176,7 @@ pub enum Attach {
     Detach,
 }
 
-/// Create the sandbox described by `spec`. With [`Attach::Terminal`] this
-/// execs `openshell sandbox create` and only returns on error; otherwise
-/// the create runs as a child. Returns the exit status.
+/// Create the sandbox and attach to its main process if requested.
 pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     // Attached without a terminal, openshell would wait for good: the main
     // process gets pipes that the supervisor keeps open (so that clients
@@ -254,7 +211,7 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     let features = spec.features()?;
     let image = spec.image_name();
     ensure_image(&dirs, &image, &features, mirror.as_deref())?;
-    let policy = write_policy(&dirs, spec, &features, mirror.as_deref())?;
+    let policy = write_policy(spec, &features, mirror.as_deref())?;
     // Commits need an identity; without a repository, use it if there is
     // one (e.g. not in a test VM).
     let identity = if spec.no_repo {
@@ -275,45 +232,44 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
         port: DAEMON_PORT,
         token: registry::register(&dirs, &spec.name(), uses)?,
     };
+    let name = spec.name();
     let args = create_argv(
         &openshell,
         spec,
         &image,
-        &policy,
+        policy.path(),
         identity.as_ref(),
         &daemon,
-        attach,
-    )?;
+    );
     echo(&redact(&args, &daemon.token));
+    let status = command(&args).status().context("Failed to run openshell")?;
+    drop(policy);
+    if !status.success() {
+        let code = status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+        if kitty.is_some() {
+            eprintln!("mbox: openshell sandbox create exited with status {code}");
+            hold();
+        }
+        return Ok(code);
+    }
 
     if attach == Attach::Detach {
-        let status = command(&args).status().context("Failed to run openshell")?;
-        if status.success() {
-            println!("Connect with: mbox connect {}", spec.name());
-        }
-        return Ok(status.code().unwrap_or(1));
+        println!("Connect with: mbox connect {name}");
+        return Ok(0);
     }
-    let Some((kitten, window_id)) = kitty else {
-        let err = command(&args).exec();
-        return Err(err).context("Failed to run openshell");
-    };
-
-    let (o, n) = (openshell.clone(), spec.name());
-    std::thread::spawn(move || add_shell_when_ready(o, kitten, n, window_id));
-
-    let start = Instant::now();
-    let status = command(&args).status().context("Failed to run openshell")?;
-    let attached = connect::Attached::new(status, start.elapsed());
-    if attached.code != 0 {
-        eprintln!(
-            "mbox: openshell sandbox create exited with status {}",
-            attached.code
-        );
-        hold();
-        return Ok(attached.code);
+    if let Some((kitten, window_id)) = kitty {
+        Kitty { kitten: &kitten }.launch_window(
+            &format!("window_id:{window_id}"),
+            SHELL_VAR,
+            &name,
+            &connect::sandbox_shell_argv(&mbox_exe()?, &name),
+        )?;
+        return connect::keep_attached(&openshell, &name);
     }
-    // A detach exits 0, and would close the window.
-    connect::keep_attached(&openshell, &spec.name(), Some(attached))
+    Err(command(&openshell::connect_argv(&openshell, &name)).exec())
+        .context("Failed to run openshell sandbox connect")
 }
 
 #[cfg(test)]
@@ -365,13 +321,11 @@ mod tests {
             Path::new("/p/mcp-fix.yaml"),
             Some(&id),
             &daemon,
-            Attach::Terminal,
-        )
-        .unwrap();
+        );
         assert_eq!(
             display(&args),
             "openshell sandbox create --from localhost/mbox-linux-mcp-server-claude-code \
-             --policy /p/mcp-fix.yaml --provider github-linux-mcp-server --provider enmaas \
+             --policy /p/mcp-fix.yaml --detach --tty --provider github-linux-mcp-server --provider enmaas \
              --env 'GIT_AUTHOR_NAME=A B' --env GIT_AUTHOR_EMAIL=a@example.com \
              --env 'GIT_COMMITTER_NAME=A B' --env GIT_COMMITTER_EMAIL=a@example.com \
              --env SBOX_AGENT=claude-code --env SBOX_INFERENCE=redhat-enmaas \
@@ -388,18 +342,14 @@ mod tests {
             slug: "inner".into(),
             ..Spec::default()
         };
-        let text = display(
-            &create_argv(
-                Path::new("openshell"),
-                &bare,
-                "mbox-none-none",
-                Path::new("/p/inner.yaml"),
-                None,
-                &daemon,
-                Attach::Terminal,
-            )
-            .unwrap(),
-        );
+        let text = display(&create_argv(
+            Path::new("openshell"),
+            &bare,
+            "mbox-none-none",
+            Path::new("/p/inner.yaml"),
+            None,
+            &daemon,
+        ));
         assert!(!text.contains("github-"), "{text}");
         // No agent, so no inference; and no identity given.
         assert!(!text.contains("enmaas"), "{text}");
@@ -411,21 +361,5 @@ mod tests {
         assert!(text.contains("--env SBOX_REPO= "), "{text}");
         assert!(text.contains("--name inner "), "{text}");
         assert!(!display(&redact(&args, "secret")).contains("secret"));
-
-        // Detached, on a terminal of its own.
-        let detached = display(
-            &create_argv(
-                Path::new("openshell"),
-                &bare,
-                "mbox-none-none",
-                Path::new("/p/inner.yaml"),
-                None,
-                &daemon,
-                Attach::Detach,
-            )
-            .unwrap(),
-        );
-        assert!(detached.contains(" --detach --tty "), "{detached}");
-        assert!(!text.contains("--detach"), "{text}");
     }
 }

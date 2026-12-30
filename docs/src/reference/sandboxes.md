@@ -148,10 +148,9 @@ to end the agent, then continue the conversation from the menu.
 Delete a sandbox with `openshell sandbox delete <name>`. The [daemon](daemon.md) then
 deletes its VMs (see [Lifecycle](virtual-machines.md#lifecycle)).
 
-## Files
+Retrieve the active network policy with `openshell sandbox get <name> --policy-only`.
 
-`~/.local/share/multibox/policies/<sandbox>.yaml`
-: The sandbox's generated OpenShell policy.
+## Files
 
 `~/.local/share/multibox/build/<image>/`
 : The build context of the sandbox's image.

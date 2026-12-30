@@ -45,7 +45,8 @@ process and talk to external programs (always through `src/exec.rs`):
   a list of features; the features generate a Containerfile and an
   OpenShell network policy. The image is built with podman (skipped if one
   with the same context hash exists), a daemon token is registered, and
-  `openshell sandbox create` starts it. The image's entrypoint
+  `openshell sandbox create --detach --tty` starts it using a temporary
+  policy file. The CLI then attaches if requested. The image's entrypoint
   (`containers/sandbox/entrypoint.sh`) clones the repository and runs the
   agent in a loop.
 - **Interactive use** (`connect.rs`, `tui/`, `kitty.rs`, `list.rs`):
@@ -130,7 +131,6 @@ State that multibox maintains, which the user doesn't edit:
 | `images/<sha256>/` | CLI | An image file (read-only), and its raw conversion |
 | `vms/<vm>/` | daemon | A VM: `vm.json` (its record), disk, cloud-init ISO, logs (`serial.log`, backend and gvproxy logs), and `running.json` while it runs |
 | `sandboxes/<sandbox>.json` | CLI creates, daemon updates and removes | A sandbox's registration: token hash, repository, OpenShell id |
-| `policies/<sandbox>.yaml` | CLI | The sandbox's generated OpenShell policy |
 | `build/<image>/` | CLI | The build context a sandbox image was last built from |
 | `daemon.log` | daemon | The log of a daemon started in the background |
 
@@ -196,15 +196,8 @@ Blocking I/O and OS threads throughout; there is no async runtime.
 - The daemon owns `vms/`; host commands read VM records but change VMs
   only through daemon requests.
 - Sandbox state is OpenShell's. multibox doesn't watch it continuously:
-  the daemon polls it to reconcile VMs, and the CLI polls it while waiting
-  for a sandbox to become Ready.
+  the daemon polls it to reconcile VMs.
 - In a sandbox, the network agent is a single instance (a lock file under
   `/tmp/mbox-net/`), started by any `mbox vm` command that finds it
   missing; it holds one watch connection to the daemon and runs threads
   per VM for its relays and heartbeats.
-
-### The CLI
-
-Mostly single-threaded and sequential. The exceptions are small helpers,
-such as the thread in `mbox sandbox create` that adds a kitty shell window
-once the sandbox is ready.
