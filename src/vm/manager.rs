@@ -18,7 +18,7 @@ use rustix::process::Pid;
 use super::{
     Backend, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, ISO, Owner, VmRecord, attach, check_resources,
     cloudinit, find_record, machine, netrelay, random_mac, records, ssh_proxy, validate_key,
-    validate_slug, write_record,
+    validate_slug, vm_keys, write_record,
 };
 use crate::config::Config;
 use crate::daemon::log;
@@ -243,14 +243,27 @@ impl Manager {
         }
     }
 
-    /// Stop VMs left running by an earlier daemon that crashed.
-    pub fn stop_orphans(&self) -> Result<()> {
-        let recs = records(&self.dirs)?;
+    /// Before accepting requests, stop old hypervisors and remove partial
+    /// VM directories. The sandbox poll handles VMs with owned records.
+    pub(crate) fn startup(&self) -> Result<()> {
+        let mut recs = Vec::new();
+        let mut leftovers = Vec::new();
+        for slug in vm_keys(&self.dirs)? {
+            match find_record(&self.dirs, &slug) {
+                Ok(Some(rec)) => recs.push(rec),
+                Ok(None) => leftovers.push(slug),
+                Err(e) => log!("{slug}: {e:#}"),
+            }
+        }
         std::thread::scope(|s| {
             for rec in &recs {
                 s.spawn(|| machine::stop_orphan(&self.dirs, rec));
             }
         });
+        for slug in leftovers {
+            log!("{slug}: deleting leftover VM directory");
+            self.delete_locked(&slug)?;
+        }
         Ok(())
     }
 
@@ -614,9 +627,8 @@ impl Manager {
         Ok(())
     }
 
-    /// Stop and delete VM `slug`; the caller holds its op lock. (A directory
-    /// without a record is left over from a create that failed before
-    /// anything was started.)
+    /// Stop and delete VM `slug`. The caller holds its operation lock,
+    /// or runs at startup before requests are accepted.
     fn delete_locked(&self, slug: &str) -> Result<()> {
         if let Some(vm) = self.running(slug) {
             stop_vm(slug, &vm);
@@ -1034,6 +1046,18 @@ mod tests {
         for (id, present) in [("id-0", false), ("id-1", true), ("id-2", true)] {
             assert_eq!(mgr.sandboxes.authenticate(id).is_some(), present);
         }
+    }
+
+    #[test]
+    fn startup_collects_recordless_directories() {
+        let (_tmp, dirs) = test_dirs();
+        write_record(&dirs, &rec("keep", None)).unwrap();
+        fs::create_dir(dirs.vm("partial")).unwrap();
+
+        manager(dirs.clone()).startup().unwrap();
+
+        assert!(dirs.vm("keep").exists());
+        assert!(!dirs.vm("partial").exists());
     }
 
     #[test]

@@ -82,7 +82,7 @@ pub fn run(dirs: Dirs) -> Result<()> {
         .with_context(|| format!("Can't listen on port {DAEMON_PORT}"))?;
     let sandboxes = Arc::new(SandboxTable::load(&dirs)?);
     let mgr = Manager::new(dirs, sandboxes.clone());
-    mgr.stop_orphans()?;
+    mgr.startup()?;
     let listener =
         UnixListener::bind(&sock).with_context(|| format!("Can't listen on {}", sock.display()))?;
     log!("Listening on port {DAEMON_PORT}");

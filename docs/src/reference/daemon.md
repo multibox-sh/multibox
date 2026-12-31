@@ -52,7 +52,8 @@ otherwise it exits with status 1.
 
 VMs only run while the daemon does. When the daemon exits, on `mbox daemon stop` or on
 `SIGTERM`, `SIGINT` or `SIGHUP`, it shuts down all VMs first. If the daemon crashes,
-the next one stops any VMs left behind when it starts.
+the next one stops any VMs left behind when it starts. Startup also removes incomplete VM
+directories that have no VM record.
 
 While it runs, the daemon also stops and deletes the VMs of sandboxes that have stopped
 or been deleted (see [Lifecycle](virtual-machines.md#lifecycle)).
