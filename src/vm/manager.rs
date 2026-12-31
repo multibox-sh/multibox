@@ -4,7 +4,7 @@
 //! has a reaper thread that waits for its process to exit and then forgets the
 //! VM, so the table of running VMs is always the truth.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rustix::process::Pid;
 
 use super::{
     Backend, DEFAULT_CPUS, DEFAULT_MEMORY_MIB, ISO, Owner, VmRecord, attach, check_resources,
     cloudinit, find_record, machine, netrelay, random_mac, records, ssh_proxy, validate_key,
-    validate_slug, write_record,
+    validate_slug, vm_keys, write_record,
 };
 use crate::config::Config;
 use crate::daemon::log;
@@ -243,14 +243,27 @@ impl Manager {
         }
     }
 
-    /// Stop VMs left running by an earlier daemon that crashed.
-    pub fn stop_orphans(&self) -> Result<()> {
-        let recs = records(&self.dirs)?;
+    /// Before accepting requests, stop old hypervisors and remove partial
+    /// VM directories. The sandbox poll handles VMs with owned records.
+    pub(crate) fn startup(&self) -> Result<()> {
+        let mut recs = Vec::new();
+        let mut leftovers = Vec::new();
+        for slug in vm_keys(&self.dirs)? {
+            match find_record(&self.dirs, &slug) {
+                Ok(Some(rec)) => recs.push(rec),
+                Ok(None) => leftovers.push(slug),
+                Err(e) => log!("{slug}: {e:#}"),
+            }
+        }
         std::thread::scope(|s| {
             for rec in &recs {
                 s.spawn(|| machine::stop_orphan(&self.dirs, rec));
             }
         });
+        for slug in leftovers {
+            log!("{slug}: deleting leftover VM directory");
+            self.delete_locked(&slug)?;
+        }
         Ok(())
     }
 
@@ -289,20 +302,21 @@ impl Manager {
         let dirs = &self.dirs;
         let dir = dirs.vm(slug);
         if dir.exists() {
-            match (scope, find_record(dirs, slug)?) {
-                (Scope::Sandbox(_), Some(rec)) if scope.owns(&rec) => {
-                    bail!("VM '{name}' already exists")
-                }
-                // Two registrations can share a name until the next poll.
-                // Neither sandbox may remove the other's VM.
-                (Scope::Sandbox(_), Some(_)) => {
-                    bail!("VM '{name}' is awaiting cleanup of another sandbox with the same name")
-                }
-                (Scope::Sandbox(_), None) => {
-                    self.delete_locked(slug)?;
-                }
-                (Scope::Host, _) => bail!("VM '{name}' already exists"),
+            if matches!(scope, Scope::Host) {
+                bail!("VM '{name}' already exists");
             }
+            if let Some(rec) = find_record(dirs, slug)? {
+                if scope.owns(&rec) || rec.owner.is_none() {
+                    bail!("VM '{name}' already exists");
+                }
+                if rec
+                    .owner
+                    .is_some_and(|o| self.sandboxes.is_active(&o.sandbox_id))
+                {
+                    bail!("VM '{name}' is awaiting cleanup of another sandbox with the same name");
+                }
+            }
+            self.delete_locked(slug)?;
         }
         let config = Config::load(dirs)?;
         let image_config = config
@@ -372,8 +386,7 @@ impl Manager {
             if let Some(owner) = &rec.owner {
                 self.check_create_quota(&config, owner)?;
             }
-            fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
-            write_record(dirs, &rec)?;
+            self.save_record(&rec)?;
         }
 
         say("Creating disk...");
@@ -395,6 +408,16 @@ impl Manager {
         Ok(Created {
             hostname: format!("{name}.{}", ssh_proxy::DOMAIN),
         })
+    }
+
+    /// Write the VM record under its operation lock. For sandbox VMs the
+    /// first write also reserves quota and pins the image during provisioning.
+    fn save_record(&self, rec: &VmRecord) -> Result<()> {
+        let save = || write_record(&self.dirs, rec);
+        match &rec.owner {
+            Some(owner) => self.sandboxes.publish(&owner.sandbox_id, save),
+            None => save(),
+        }
     }
 
     /// Check that `owner` may create another VM; the caller holds the quota lock.
@@ -471,7 +494,7 @@ impl Manager {
         }
         rec.memory_mib = memory_mib;
         rec.cpus = cpus;
-        write_record(&self.dirs, &rec)?;
+        self.save_record(&rec)?;
         let running = self.running(&rec.slug).is_some();
         let settings = format!("{} of memory and {cpus} CPUs", format_mib(memory_mib));
         say(&if running {
@@ -494,17 +517,22 @@ impl Manager {
             Some(owner) => Some(self.wait_for_network(rec, owner, say)?),
             None => None,
         };
+        let mut rec = rec.clone();
+        if !rec.provisioned && machine::finished_first_boot(&self.dirs, &rec) {
+            rec.provisioned = true;
+            self.save_record(&rec)?;
+        }
         let (mut child, relay, vm) = {
             let _quota = rec.owner.as_ref().map(|_| self.quota.lock().unwrap());
             if let Some(owner) = &rec.owner {
                 self.check_start_quota(owner, rec.memory_mib)?;
             }
             let machine::Launched {
-                child,
+                mut child,
                 relay,
                 stopper,
                 link,
-            } = machine::launch(&self.dirs, rec, link)?;
+            } = machine::launch(&self.dirs, &rec, link)?;
             let vm = Arc::new(RunningVm {
                 pid: child.id(),
                 stopper,
@@ -515,17 +543,32 @@ impl Manager {
                 exited: Mutex::new(false),
                 cond: Condvar::new(),
             });
-            self.running
-                .lock()
-                .unwrap()
-                .insert(rec.slug.clone(), vm.clone());
+            let publish = || {
+                self.running
+                    .lock()
+                    .unwrap()
+                    .insert(rec.slug.clone(), vm.clone());
+                Ok(())
+            };
+            if let Some(owner) = &rec.owner {
+                if let Err(e) = self.sandboxes.publish(&owner.sandbox_id, publish) {
+                    // Launch ran outside the table lock. We still own this
+                    // child and its relay, and no reaper has taken them.
+                    child.kill().context("Can't stop the unpublished VM")?;
+                    child.wait().context("Can't reap the unpublished VM")?;
+                    let _ = relay.join();
+                    machine::clear_running(&self.dirs, &rec);
+                    return Err(e);
+                }
+            } else {
+                publish()?;
+            }
             self.notify();
             (child, relay, vm)
         };
         say(&format!("Started VM ({} pid {})", rec.backend, vm.pid));
 
         let mgr = self.clone();
-        let rec = rec.clone();
         std::thread::spawn(move || {
             let status = child.wait();
             // The relay finishes once the VM's side of the network closes,
@@ -614,16 +657,22 @@ impl Manager {
         Ok(())
     }
 
-    /// Stop and delete VM `slug`; the caller holds its op lock. (A directory
-    /// without a record is left over from a create that failed before
-    /// anything was started.)
+    /// Stop and delete VM `slug`. The caller holds its operation lock,
+    /// or runs at startup before requests are accepted.
     fn delete_locked(&self, slug: &str) -> Result<()> {
         if let Some(vm) = self.running(slug) {
             stop_vm(slug, &vm);
+            ensure!(self.running(slug).is_none(), "VM '{slug}' is still running");
+        }
+        // Keep the VM discoverable for a retry until its sockets are gone.
+        let runtime = self.dirs.runtime.join("vms").join(slug);
+        match fs::remove_dir_all(&runtime) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("Can't remove {}", runtime.display())),
         }
         let dir = self.dirs.vm(slug);
         fs::remove_dir_all(&dir).with_context(|| format!("Can't remove {}", dir.display()))?;
-        let _ = fs::remove_dir_all(self.dirs.runtime.join("vms").join(slug));
         vmimage::prune(&self.dirs, &Config::load(&self.dirs)?)
     }
 
@@ -704,14 +753,14 @@ impl Manager {
     }
 
     /// Send the sandbox's running VMs with `send` now, whenever they
-    /// change, and at least every [`WATCH_INTERVAL`], until `send` fails.
+    /// change, and at least every [`WATCH_INTERVAL`], until the owner retires or `send` fails.
     pub fn watch(&self, scope: &Scope, mut send: impl FnMut(&[NetVm]) -> Result<()>) {
         let Scope::Sandbox(sandbox) = scope else {
             return;
         };
         let local = |slug: &str| slug.split_once('.').map_or(slug, |(n, _)| n).to_string();
         let mut seen = *self.generation.lock().unwrap();
-        loop {
+        while self.sandboxes.is_active(&sandbox.id) {
             let mut vms: Vec<NetVm> = self
                 .running
                 .lock()
@@ -761,28 +810,34 @@ impl Manager {
             .with_context(|| format!("VM '{name}' isn't networked through a sandbox"))
     }
 
-    /// Poll OpenShell when there are sandbox registrations or sandbox VMs.
-    /// Stop the VMs of sandboxes that aren't Ready and remove the VMs and
-    /// registrations of sandboxes that have gone.
-    ///
-    /// Any phase but Ready stops VMs, since VMs take a lot of memory and
-    /// OpenShell can leave sandboxes in states they never leave: a
-    /// Completed sandbox can't do anything more, and an Error one has to
-    /// be started again. Only deleting the sandbox deletes its VMs.
-    pub fn reconcile(&self, list: impl FnOnce() -> Result<Vec<openshell::Sandbox>>) -> Result<()> {
-        if self.shutting_down.load(Ordering::SeqCst) {
-            return Ok(());
+    /// Delete this incarnation's VMs. A replacement may already have
+    /// claimed the same key by the time we acquire its operation lock.
+    pub(crate) fn sandbox_removed(&self, sandbox: &Sandbox) -> Result<()> {
+        let suffix = format!(".{}", sandbox.name);
+        for slug in vm_keys(&self.dirs)?
+            .into_iter()
+            .filter(|k| k.ends_with(&suffix))
+        {
+            let lock = self.op_lock(&slug);
+            let _guard = lock.lock().unwrap();
+            // A failed removal can leave a directory without its record.
+            let remove = match find_record(&self.dirs, &slug)? {
+                Some(rec) => rec.owner.is_some_and(|o| o.sandbox_id == sandbox.id),
+                None => self.dirs.vm(&slug).try_exists()?,
+            };
+            if !remove {
+                continue;
+            }
+            log!("{slug}: its sandbox is gone; deleting it");
+            self.delete_locked(&slug)?;
         }
-        // Only act on owners observed before listing OpenShell. A sandbox
-        // created during the list call may be missing from its response.
-        let registered = self.sandboxes.ids();
-        let vms = records(&self.dirs)?;
-        if registered.is_empty() && vms.iter().all(|r| r.owner.is_none()) {
-            return Ok(());
-        }
-        let running = self.running.lock().unwrap().clone();
-        let sandboxes = list()?;
-        let to_stop = to_stop(&running, &sandboxes);
+        Ok(())
+    }
+
+    /// Stop running VMs whose owner was observed outside Ready. A VM that
+    /// starts after this scan is considered on the next successful poll.
+    pub(crate) fn stop_nonready(&self, observed: &[openshell::Sandbox]) {
+        let to_stop = to_stop(&self.running.lock().unwrap(), observed);
         std::thread::scope(|s| {
             for (slug, vm, phase) in &to_stop {
                 s.spawn(move || {
@@ -797,33 +852,6 @@ impl Manager {
                 });
             }
         });
-
-        let ids: HashSet<&str> = sandboxes.iter().map(|s| s.id.as_str()).collect();
-        let gone = |rec: &VmRecord| {
-            rec.owner
-                .as_ref()
-                .is_some_and(|o| !ids.contains(o.sandbox_id.as_str()))
-        };
-        for rec in vms.iter().filter(|r| gone(r)) {
-            let lock = self.op_lock(&rec.slug);
-            let _guard = lock.lock().unwrap();
-            // It may have been replaced (by a new sandbox's VM) meanwhile.
-            if !find_record(&self.dirs, &rec.slug)?.is_some_and(|r| r.owner == rec.owner) {
-                continue;
-            }
-            log!("{}: its sandbox is gone; deleting it", rec.slug);
-            if let Err(e) = self.delete_locked(&rec.slug) {
-                log!("{}: {e:#}", rec.slug);
-            }
-        }
-        for id in registered {
-            if !ids.contains(id.as_str())
-                && let Err(e) = self.sandboxes.remove(&id)
-            {
-                log!("{e:#}");
-            }
-        }
-        Ok(())
     }
 
     /// Stop every VM (in parallel), and refuse to start any more.
@@ -894,6 +922,7 @@ fn stop_vm(slug: &str, vm: &RunningVm) {
 mod tests {
     use super::*;
     use crate::paths::test_dirs;
+    use crate::sandbox::registry::test_registration;
 
     fn manager(dirs: Dirs) -> Arc<Manager> {
         let sandboxes = SandboxTable::load(&dirs).unwrap();
@@ -993,6 +1022,19 @@ mod tests {
     }
 
     #[test]
+    fn publishes_only_for_registered_owners() {
+        let (_tmp, dirs) = test_dirs();
+        let mgr = manager(dirs.clone());
+        let r = rec("vm.mcp-a", Some("id-1"));
+        assert!(mgr.save_record(&r).is_err());
+        assert!(!r.dir(&dirs).exists());
+
+        let reg = test_registration("mcp-a", "id-1");
+        mgr.sandboxes.register(reg).unwrap();
+        mgr.save_record(&r).unwrap();
+    }
+
+    #[test]
     fn reconciles() {
         let (_tmp, dirs) = test_dirs();
         for r in [
@@ -1004,7 +1046,7 @@ mod tests {
             write_record(&dirs, &r).unwrap();
         }
         let mgr = manager(dirs.clone());
-        let registration = |id| crate::sandbox::registry::test_registration("mcp-a", id);
+        let registration = |id| test_registration("mcp-a", id);
         mgr.sandboxes.register(registration("id-0")).unwrap();
         mgr.sandboxes.register(registration("id-1")).unwrap();
         let err = mgr
@@ -1019,21 +1061,116 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("awaiting cleanup"));
         assert!(dirs.vm("old.mcp-a").exists());
-        mgr.reconcile(|| {
-            mgr.sandboxes.register(registration("id-2"))?;
-            Ok(vec![openshell::Sandbox {
-                id: "id-1".into(),
-                name: "mcp-a".into(),
-                ..Default::default()
-            }])
-        })
-        .unwrap();
+        let existing = openshell::Sandbox {
+            id: "id-1".into(),
+            name: "mcp-a".into(),
+            phase: "Stopped".into(),
+            ..Default::default()
+        };
+        let observed = mgr
+            .sandboxes
+            .reconcile(
+                || {
+                    mgr.sandboxes.register(test_registration("mcp-b", "id-2"))?;
+                    Ok(vec![
+                        existing.clone(),
+                        openshell::Sandbox {
+                            id: "id-2".into(),
+                            name: "mcp-b".into(),
+                            phase: "Pending".into(),
+                            ..Default::default()
+                        },
+                    ])
+                },
+                |s| mgr.sandbox_removed(s),
+            )
+            .unwrap();
+        // The VM phase scan covers only owners registered before the list.
+        assert_eq!(observed, [existing]);
         assert!(dirs.vm("vm.mcp-a").exists());
         assert!(!dirs.vm("old.mcp-a").exists());
         assert!(dirs.vm("host-vm").exists());
         for (id, present) in [("id-0", false), ("id-1", true), ("id-2", true)] {
             assert_eq!(mgr.sandboxes.authenticate(id).is_some(), present);
         }
+    }
+
+    #[test]
+    fn retries_an_incomplete_sweep_after_restart() {
+        let (_tmp, dirs) = test_dirs();
+        let folder = dirs.vm("vm.mcp-a");
+        fs::create_dir_all(&folder).unwrap();
+        let record = folder.join(crate::vm::RECORD);
+        fs::write(&record, "broken").unwrap();
+        let mgr = manager(dirs.clone());
+        mgr.sandboxes
+            .register(test_registration("mcp-a", "gone"))
+            .unwrap();
+        mgr.sandboxes
+            .reconcile(|| Ok(vec![]), |sb| mgr.sandbox_removed(sb))
+            .unwrap();
+        assert!(record.exists());
+        assert!(!mgr.sandboxes.is_active("gone"));
+        drop(mgr);
+
+        let mgr = manager(dirs.clone());
+        assert!(mgr.sandboxes.is_active("gone")); // the registration is still on disk
+        mgr.startup().unwrap();
+        assert!(record.exists());
+        write_record(&dirs, &rec("vm.mcp-a", Some("gone"))).unwrap();
+        mgr.sandboxes
+            .reconcile(|| Ok(vec![]), |sb| mgr.sandbox_removed(sb))
+            .unwrap();
+        assert!(!folder.exists());
+        assert!(!manager(dirs).sandboxes.is_active("gone"));
+    }
+
+    #[test]
+    fn reclaims_a_vm_key_before_the_old_owners_sweep() {
+        let (_tmp, dirs) = test_dirs();
+        let mgr = manager(dirs.clone());
+        mgr.sandboxes
+            .register(test_registration("mcp-a", "old"))
+            .unwrap();
+        mgr.save_record(&rec("vm.mcp-a", Some("old"))).unwrap();
+        mgr.sandboxes
+            .reconcile(
+                || {
+                    mgr.sandboxes.register(test_registration("mcp-a", "new"))?;
+                    Ok(vec![])
+                },
+                |old| {
+                    assert!(mgr.sandboxes.is_active("new"));
+                    let e = mgr
+                        .create(
+                            &sandbox("mcp-a", "new"),
+                            "missing",
+                            "vm",
+                            "",
+                            &VmOptions::default(),
+                            &|_| {},
+                        )
+                        .unwrap_err();
+                    assert!(e.to_string().contains("No image"), "{e}");
+                    assert!(!dirs.vm("vm.mcp-a").exists());
+                    mgr.save_record(&rec("vm.mcp-a", Some("new")))?;
+                    mgr.sandbox_removed(old)
+                },
+            )
+            .unwrap();
+        assert!(mgr.resolve(&sandbox("mcp-a", "new"), "vm").is_ok());
+    }
+
+    #[test]
+    fn startup_collects_recordless_directories() {
+        let (_tmp, dirs) = test_dirs();
+        write_record(&dirs, &rec("keep", None)).unwrap();
+        fs::create_dir(dirs.vm("partial")).unwrap();
+
+        manager(dirs.clone()).startup().unwrap();
+
+        assert!(dirs.vm("keep").exists());
+        assert!(!dirs.vm("partial").exists());
     }
 
     #[test]

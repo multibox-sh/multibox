@@ -40,8 +40,6 @@ use protocol::{
 
 /// How long a client has to send its token and request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often to look for sandboxes that are gone.
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Log a line to the daemon's stderr (its log file when started in the
 /// background).
@@ -82,7 +80,8 @@ pub fn run(dirs: Dirs) -> Result<()> {
         .with_context(|| format!("Can't listen on port {DAEMON_PORT}"))?;
     let sandboxes = Arc::new(SandboxTable::load(&dirs)?);
     let mgr = Manager::new(dirs, sandboxes.clone());
-    mgr.stop_orphans()?;
+    mgr.startup()?;
+    crate::sandbox::lifecycle::start_polling(sandboxes.clone(), mgr.clone());
     let listener =
         UnixListener::bind(&sock).with_context(|| format!("Can't listen on {}", sock.display()))?;
     log!("Listening on port {DAEMON_PORT}");
@@ -91,11 +90,6 @@ pub fn run(dirs: Dirs) -> Result<()> {
         let sock = sock.clone();
         let sandboxes = sandboxes.clone();
         std::thread::spawn(move || serve_tcp(tcp, mgr, sandboxes, sock));
-    }
-
-    {
-        let mgr = mgr.clone();
-        std::thread::spawn(move || reconcile_loop(&mgr));
     }
 
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
@@ -128,27 +122,6 @@ pub fn run(dirs: Dirs) -> Result<()> {
     }
     drop(lock);
     Ok(())
-}
-
-/// Now and then, stop the VMs of sandboxes that aren't Ready and delete
-/// those of sandboxes that are gone (see [`Manager::reconcile`]).
-fn reconcile_loop(mgr: &Manager) {
-    let mut last_error = None;
-    loop {
-        let result = mgr.reconcile(|| {
-            let openshell = crate::exec::find_exe("openshell")?;
-            crate::openshell::list_sandboxes(&openshell)
-        });
-        // Report a persistent problem once, not every time.
-        let error = result.err().map(|e| format!("{e:#}"));
-        if let Some(e) = &error
-            && error != last_error
-        {
-            log!("Can't check the state of sandboxes: {e}");
-        }
-        last_error = error;
-        std::thread::sleep(RECONCILE_INTERVAL);
-    }
 }
 
 fn serve_tcp(
@@ -350,6 +323,7 @@ fn handle(
             });
             let mut writer = conn.try_clone()?;
             mgr.watch(scope, |vms| write_line(&mut writer, &vms));
+            let _ = conn.shutdown(Shutdown::Both);
             Ok(())
         }
         Request::Network { slug } => {

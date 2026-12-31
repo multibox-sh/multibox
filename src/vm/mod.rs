@@ -263,18 +263,34 @@ fn validate_key(key: &str) -> Result<()> {
     }
 }
 
-/// All VMs, sorted by name. Unreadable records are reported and skipped.
-pub fn records(dirs: &Dirs) -> Result<Vec<VmRecord>> {
+/// Directory names are enough to select a sandbox's VMs without opening
+/// other owners' records. Read a selected record under its operation lock
+/// before using the owner ID to delete or replace it.
+fn vm_keys(dirs: &Dirs) -> Result<Vec<String>> {
     let vms = dirs.vms();
     let entries = match fs::read_dir(&vms) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e).with_context(|| format!("Can't read {}", vms.display())),
     };
-    let mut records = vec![];
+    let mut keys = Vec::new();
     for entry in entries {
-        let path = entry?.path().join(RECORD);
-        match read_json::<VmRecord>(&path) {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && let Ok(slug) = entry.file_name().into_string()
+            && validate_key(&slug).is_ok()
+        {
+            keys.push(slug);
+        }
+    }
+    Ok(keys)
+}
+
+/// All VMs, sorted by name. Unreadable records are reported and skipped.
+pub fn records(dirs: &Dirs) -> Result<Vec<VmRecord>> {
+    let mut records = vec![];
+    for slug in vm_keys(dirs)? {
+        match find_record(dirs, &slug) {
             Ok(Some(rec)) => records.push(rec),
             Ok(None) => {}
             Err(e) => eprintln!("mbox: {e:#}"),

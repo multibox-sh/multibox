@@ -52,10 +52,12 @@ otherwise it exits with status 1.
 
 VMs only run while the daemon does. When the daemon exits, on `mbox daemon stop` or on
 `SIGTERM`, `SIGINT` or `SIGHUP`, it shuts down all VMs first. If the daemon crashes,
-the next one stops any VMs left behind when it starts.
+the next one stops any VMs left behind when it starts. Startup also removes incomplete VM
+directories that have no VM record.
 
-While it runs, the daemon also stops and deletes the VMs of sandboxes that have stopped
-or been deleted (see [Lifecycle](virtual-machines.md#lifecycle)).
+At startup and while it runs, the daemon checks OpenShell. It stops the VMs of sandboxes
+that have stopped and deletes the VMs of sandboxes that have been deleted
+(see [Lifecycle](virtual-machines.md#lifecycle)).
 
 ## Upgrading
 
@@ -68,6 +70,11 @@ mbox daemon run
 ```
 
 Commands run on the host warn when the daemon is from a different build than they are.
+
+Recreate any sandboxes that predate daemon registration ([#80](https://github.com/multibox-sh/multibox/pull/80)).
+First, run `mbox vm list` on the host. If you reuse both the sandbox name and the VM
+name, creating the new VM replaces the old VM's disk without prompting. Remove old VMs
+you no longer need with `mbox vm delete <vm>.<sandbox>`.
 
 ## Access
 

@@ -78,8 +78,12 @@ OpenShell providers, podman and kitty.
   The daemon loads registrations into a table keyed by OpenShell ID at
   startup. Authentication and repository quota lookups use that table.
 - **VM manager** (`vm/manager.rs`): create, start, stop, restart, set,
-  delete; quotas; and a reconcile loop that stops the VMs of sandboxes that
-  aren't Ready and deletes those of sandboxes that are gone.
+  delete and enforce quotas.
+- **Sandbox lifecycle** runs in `sandbox/lifecycle.rs`. Each OpenShell poll
+  checks running VMs for owners outside Ready. When an owner disappears,
+  the table retires it and the manager sweeps its VMs by owner ID. The
+  cleanup rules for resource types are in the
+  [sandbox table module docs](../../src/sandbox/table.rs).
 - **Hypervisor backends** (`vm/machine.rs`, `vm/krunkit.rs`, `vm/qemu.rs`):
   krunkit (macOS default) and qemu (Linux, experimental on macOS). Every
   VM has the same shape: a hypervisor process whose virtio-net is one end
@@ -185,7 +189,7 @@ Blocking I/O and OS threads throughout; there is no async runtime.
   parallel. A quota lock covers checking and applying sandbox limits so
   concurrent creates or starts can't both fit. Mutexes guard the running
   and pending VM tables. The sandbox table's mutex also covers writes to
-  the registry so memory and disk stay in sync. A generation counter and
+  the registry and publication of sandbox-owned VMs. A generation counter and
   condition variable wake the sandboxes' watch requests when VMs start or
   exit. Shutdown, startup and reconciling act on many VMs at once with
   scoped threads.

@@ -103,19 +103,10 @@ struct Running {
 /// Whether the guest has finished its first boot: cloud-init writes a
 /// marker to the console when it's done, and the result is remembered in
 /// the record.
-fn provisioned(dirs: &Dirs, rec: &VmRecord) -> Result<bool> {
-    if rec.provisioned {
-        return Ok(true);
-    }
+pub(super) fn finished_first_boot(dirs: &Dirs, rec: &VmRecord) -> bool {
     let log = fs::read(rec.dir(dirs).join(SERIAL_LOG)).unwrap_or_default();
     let marker = cloudinit::DONE_MARKER.as_bytes();
-    if !log.windows(marker.len()).any(|w| w == marker) {
-        return Ok(false);
-    }
-    let mut rec = rec.clone();
-    rec.provisioned = true;
-    super::write_record(dirs, &rec)?;
-    Ok(true)
+    log.windows(marker.len()).any(|w| w == marker)
 }
 
 /// A started VM: the hypervisor child and the thread relaying its
@@ -142,7 +133,7 @@ pub fn launch(dirs: &Dirs, rec: &VmRecord, link: Option<Arc<Link>>) -> Result<La
         mac,
         // The cloud-init ISO carries the RHEL activation key, so it is only
         // attached until the first boot is done.
-        attach_iso: !provisioned(dirs, rec)?,
+        attach_iso: !rec.provisioned,
         memory_mib: rec.memory_mib,
         cpus: rec.cpus,
         nested: rec.nested,

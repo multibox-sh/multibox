@@ -1,5 +1,6 @@
 //! Sandbox creation and registration.
 
+pub(crate) mod lifecycle;
 pub(crate) mod registry;
 pub(crate) mod table;
 
