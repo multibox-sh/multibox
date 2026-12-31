@@ -88,6 +88,7 @@ Beyond ordinary good Rust practice:
 - Commit messages say what was wrong, and why, and what was done about it.
   Alternatives considered and testing done go in the PR description, if
   anywhere.
+- Wrap commit message bodies at 72 columns.
 - Commits written with an agent get an `Assisted-by: <agent> (<model>)`
   trailer, e.g. `Assisted-by: Claude Code (Claude Opus 5.5)`, instead of
   `Co-Authored-By`.
