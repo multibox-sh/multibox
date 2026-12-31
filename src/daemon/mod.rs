@@ -14,7 +14,7 @@
 pub mod client;
 pub mod conn;
 pub mod protocol;
-pub mod registry;
+use crate::sandbox::registry;
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};

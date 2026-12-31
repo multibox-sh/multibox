@@ -6,10 +6,10 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 
 use crate::config::{AgentConfig, Config};
-use crate::daemon::registry;
 use crate::paths::Dirs;
 use crate::project::is_valid_slug;
 use crate::provider::{self, ProviderType};
+use crate::sandbox::registry;
 
 const MAX_AGENT_NAME_LEN: usize = 40;
 

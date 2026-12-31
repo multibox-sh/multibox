@@ -1,6 +1,6 @@
 //! Talking to the daemon, starting it if it isn't running.
 //!
-//! In a sandbox, [`registry::ADDR_ENV`] and [`registry::TOKEN_ENV`] are
+//! In a sandbox, [`ADDR_ENV`] and [`TOKEN_ENV`] are
 //! set, and the client connects to the daemon on the host over TCP with
 //! the token instead.
 
@@ -15,9 +15,9 @@ use serde::de::DeserializeOwned;
 
 use super::conn::Conn;
 use super::protocol::{
-    Envelope, PROTOCOL_VERSION, Reply, Request, build_id, read_line, write_line, write_token,
+    ADDR_ENV, Envelope, PROTOCOL_VERSION, Reply, Request, TOKEN_ENV, build_id, read_line,
+    write_line, write_token,
 };
-use super::registry;
 use crate::exec::command;
 use crate::paths::Dirs;
 use crate::vm::process;
@@ -38,14 +38,10 @@ pub fn log_file(dirs: &Dirs) -> PathBuf {
 /// The daemon's address and a token, when running in a sandbox.
 fn remote() -> Result<Option<(String, String)>> {
     let get = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
-    match (get(registry::ADDR_ENV), get(registry::TOKEN_ENV)) {
+    match (get(ADDR_ENV), get(TOKEN_ENV)) {
         (Some(addr), Some(token)) => Ok(Some((addr, token))),
         (None, None) => Ok(None),
-        _ => bail!(
-            "Set both {} and {}, or neither",
-            registry::ADDR_ENV,
-            registry::TOKEN_ENV
-        ),
+        _ => bail!("Set both {ADDR_ENV} and {TOKEN_ENV}, or neither"),
     }
 }
 

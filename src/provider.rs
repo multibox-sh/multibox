@@ -14,11 +14,11 @@ use anyhow::{Context, Result, bail};
 
 use crate::argv;
 use crate::config::Config;
-use crate::daemon::registry;
 use crate::exec::{find_exe, run};
 use crate::openshell;
 use crate::paths::Dirs;
 use crate::project::is_valid_slug;
+use crate::sandbox::registry;
 use crate::secret::read_secret;
 
 const MAX_PROVIDER_NAME_LEN: usize = 40;

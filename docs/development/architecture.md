@@ -40,7 +40,7 @@ process and talk to external programs (always through `src/exec.rs`):
   it. Secrets (GitHub tokens, API keys) are never stored by multibox: they
   go into OpenShell providers, which inject them into requests as they
   leave a sandbox.
-- **Sandbox creation** (`project.rs`, `sandbox.rs`, `feature.rs`,
+- **Sandbox creation** (`project.rs`, `sandbox/mod.rs`, `feature.rs`,
   `image.rs`): a sandbox's repository, agent and options are resolved into
   a list of features; the features generate a Containerfile and an
   OpenShell network policy. The image is built with podman (skipped if one
@@ -69,7 +69,7 @@ OpenShell providers, podman and kitty.
   final reply; after which some requests turn the connection into a raw
   stream (to a VM port, or a VM's network link). `PROTOCOL_VERSION` makes
   mismatched clients fail clearly.
-- **Access** (`daemon/mod.rs`, `daemon/registry.rs`): a unix socket in a
+- **Access** (`daemon/mod.rs`, `sandbox/registry.rs`): a unix socket in a
   0700 directory for the host (`Scope::Host`, all VMs), and a TCP port for
   sandboxes, which must send their token first (`Scope::Sandbox`, only
   their own VMs, with quotas). Everything from a sandbox is untrusted.

@@ -52,6 +52,11 @@ pub const HEARTBEAT: [u8; 4] = [0; 4];
 /// headers).
 pub const MAX_FRAME: usize = 1 << 20;
 
+/// Environment variable with the daemon's address, for clients in a sandbox.
+pub const ADDR_ENV: &str = "MBOX_DAEMON_ADDR";
+/// Environment variable with the sandbox's token.
+pub const TOKEN_ENV: &str = "MBOX_DAEMON_TOKEN";
+
 /// The daemon's TCP port. (It's also in the sandbox's network policy; see
 /// `crate::feature`.)
 pub const DAEMON_PORT: u16 = 29348;
