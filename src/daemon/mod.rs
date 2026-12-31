@@ -2,19 +2,18 @@
 //!
 //! It listens on a unix socket in the runtime directory (whose 0700 mode is
 //! the access control) for the host, and on a TCP port for sandboxes, which
-//! authenticate with their token (see [`registry`]). It serves one request
-//! per connection (see [`protocol`]), each on its own thread. When it exits, on SIGTERM, SIGINT
-//! or SIGHUP or a [`Request::Shutdown`], it stops all its VMs first. At
+//! authenticate with their token (see [`SandboxTable`]). It serves one request
+//! per connection (see [`protocol`]), each on its own thread. When it exits,
+//! on SIGTERM, SIGINT or SIGHUP or a [`Request::Shutdown`], it stops its VMs. At
 //! startup it stops VMs left behind by a daemon that crashed.
 //!
-//! `mbox daemon run` and `mbox vm` commands start it in the background
-//! (detached, logging to `daemon.log`); `mbox daemon run --foreground` runs
-//! it in the foreground.
+//! Sandbox creation, host VM commands and `mbox daemon run` start it in the
+//! background, logging to `daemon.log`. Use `mbox daemon run --foreground` to
+//! run it in the foreground.
 
 pub mod client;
 pub mod conn;
 pub mod protocol;
-use crate::sandbox::registry;
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -31,6 +30,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::paths::Dirs;
+use crate::sandbox::table::SandboxTable;
 use crate::vm::manager::{Manager, Scope};
 use conn::Conn;
 use protocol::{
@@ -80,7 +80,8 @@ pub fn run(dirs: Dirs) -> Result<()> {
     // Bind TCP before publishing the host socket used to detect daemon startup.
     let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, DAEMON_PORT))
         .with_context(|| format!("Can't listen on port {DAEMON_PORT}"))?;
-    let mgr = Manager::new(dirs);
+    let sandboxes = Arc::new(SandboxTable::load(&dirs)?);
+    let mgr = Manager::new(dirs, sandboxes.clone());
     mgr.stop_orphans()?;
     let listener =
         UnixListener::bind(&sock).with_context(|| format!("Can't listen on {}", sock.display()))?;
@@ -88,7 +89,8 @@ pub fn run(dirs: Dirs) -> Result<()> {
     {
         let mgr = mgr.clone();
         let sock = sock.clone();
-        std::thread::spawn(move || serve_tcp(tcp, mgr, sock));
+        let sandboxes = sandboxes.clone();
+        std::thread::spawn(move || serve_tcp(tcp, mgr, sandboxes, sock));
     }
 
     {
@@ -114,8 +116,9 @@ pub fn run(dirs: Dirs) -> Result<()> {
             Ok(stream) => {
                 let mgr = mgr.clone();
                 let sock = sock.clone();
+                let sandboxes = sandboxes.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = handle_unix(stream, &mgr, &sock) {
+                    if let Err(e) = handle_unix(stream, &mgr, &sandboxes, &sock) {
                         log!("Connection failed: {e:#}");
                     }
                 });
@@ -132,12 +135,9 @@ pub fn run(dirs: Dirs) -> Result<()> {
 fn reconcile_loop(mgr: &Manager) {
     let mut last_error = None;
     loop {
-        let result = mgr.has_sandbox_state().and_then(|any| {
-            if !any {
-                return Ok(());
-            }
+        let result = mgr.reconcile(|| {
             let openshell = crate::exec::find_exe("openshell")?;
-            mgr.reconcile(&crate::openshell::list_sandboxes(&openshell)?)
+            crate::openshell::list_sandboxes(&openshell)
         });
         // Report a persistent problem once, not every time.
         let error = result.err().map(|e| format!("{e:#}"));
@@ -151,17 +151,23 @@ fn reconcile_loop(mgr: &Manager) {
     }
 }
 
-fn serve_tcp(listener: TcpListener, mgr: Arc<Manager>, sock: PathBuf) {
+fn serve_tcp(
+    listener: TcpListener,
+    mgr: Arc<Manager>,
+    sandboxes: Arc<SandboxTable>,
+    sock: PathBuf,
+) {
     for conn in listener.incoming() {
         match conn {
             Ok(stream) => {
                 let mgr = mgr.clone();
                 let sock = sock.clone();
+                let sandboxes = sandboxes.clone();
                 std::thread::spawn(move || {
                     let peer = stream
                         .peer_addr()
                         .map_or_else(|_| "?".into(), |a| a.to_string());
-                    if let Err(e) = handle_tcp(stream, &mgr, &sock) {
+                    if let Err(e) = handle_tcp(stream, &mgr, &sandboxes, &sock) {
                         log!("Connection from {peer} failed: {e:#}");
                     }
                 });
@@ -171,20 +177,29 @@ fn serve_tcp(listener: TcpListener, mgr: Arc<Manager>, sock: PathBuf) {
     }
 }
 
-fn handle_unix(stream: UnixStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
+fn handle_unix(
+    stream: UnixStream,
+    mgr: &Arc<Manager>,
+    sandboxes: &SandboxTable,
+    sock: &Path,
+) -> Result<()> {
     let conn = Conn::Unix(stream);
     let reader = BufReader::new(conn.try_clone()?);
-    handle(conn, reader, Scope::Host, mgr, sock)
+    handle(conn, reader, Scope::Host, mgr, sandboxes, sock)
 }
 
 /// A connection from a sandbox: check its token before anything else.
-fn handle_tcp(stream: TcpStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> {
+fn handle_tcp(
+    stream: TcpStream,
+    mgr: &Arc<Manager>,
+    sandboxes: &SandboxTable,
+    sock: &Path,
+) -> Result<()> {
     stream.set_nodelay(true)?;
     let conn = Conn::Tcp(stream);
     conn.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     let mut reader = BufReader::new(conn.try_clone()?);
     let mut writer = conn.try_clone()?;
-    let refuse = |writer: &mut Conn, message: String| write_line(writer, &Reply::Error { message });
     let token = read_token(&mut reader).map_err(|e| {
         let timed_out = e.downcast_ref::<std::io::Error>().is_some_and(|e| {
             matches!(
@@ -198,18 +213,16 @@ fn handle_tcp(stream: TcpStream, mgr: &Arc<Manager>, sock: &Path) -> Result<()> 
             e
         }
     })?;
-    let sandbox = match registry::authenticate(mgr.dirs(), &token) {
-        Ok(Some(sandbox)) => sandbox,
-        Ok(None) => {
-            refuse(&mut writer, "Invalid token".into())?;
-            anyhow::bail!("invalid token");
-        }
-        Err(e) => {
-            log!("Authenticating a sandbox: {e:#}");
-            return refuse(&mut writer, format!("{e:#}"));
-        }
+    let Some(sandbox) = sandboxes.authenticate(&token) else {
+        write_line(
+            &mut writer,
+            &Reply::Error {
+                message: "Invalid token".into(),
+            },
+        )?;
+        anyhow::bail!("invalid token");
     };
-    handle(conn, reader, Scope::Sandbox(sandbox), mgr, sock)
+    handle(conn, reader, Scope::Sandbox(sandbox), mgr, sandboxes, sock)
 }
 
 /// Stop all VMs, call `before_exit`, and exit.
@@ -230,6 +243,7 @@ fn handle(
     mut reader: BufReader<Conn>,
     scope: Scope,
     mgr: &Arc<Manager>,
+    sandboxes: &SandboxTable,
     sock: &Path,
 ) -> Result<()> {
     // Replies, up to the final one (after which the connection may be a
@@ -280,7 +294,10 @@ fn handle(
         });
     }
     if let Scope::Sandbox(sandbox) = &scope {
-        if matches!(env.request, Request::Shutdown | Request::Status) {
+        if matches!(
+            env.request,
+            Request::Shutdown | Request::Status | Request::RegisterSandbox { .. }
+        ) {
             return send(&Reply::Error {
                 message: "Not allowed from a sandbox".into(),
             });
@@ -357,6 +374,9 @@ fn handle(
             shutdown(mgr, sock, || {
                 let _ = finish(ok(()));
             })
+        }
+        Request::RegisterSandbox { registration } => {
+            finish(sandboxes.register(registration).and_then(ok))
         }
         Request::List => finish(mgr.list(scope).and_then(ok)),
         Request::ListImages => finish(crate::vmimage::summaries(mgr.dirs()).and_then(ok)),

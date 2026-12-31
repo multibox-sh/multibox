@@ -4,9 +4,9 @@ The mbox daemon runs [virtual machines](virtual-machines.md): it is the parent p
 every VM's hypervisor, and `mbox vm` commands, on the host and in sandboxes, ask it to
 create, start, stop and delete VMs. There is one daemon per user.
 
-The daemon is started in the background when an `mbox vm` command needs it and it isn't running.
-A sandbox can't start it, so start it on the host (`mbox daemon run`) before using VMs
-from a sandbox. There is no system service for it yet.
+`mbox sandbox create` and host VM commands start the daemon in the background when
+needed. If it stops while a sandbox exists, run `mbox daemon run` on the host to
+restore VM access from that sandbox.
 
 ## Commands
 
@@ -83,8 +83,8 @@ environment; a token only gives access to its own sandbox's VMs.
 `~/.local/share/multibox/daemon.log`
 : The log of a daemon started in the background.
 
-`~/.local/share/multibox/sandboxes/<sandbox>.json`
-: A sandbox's registration: a hash of its token, and its repository.
+`~/.local/share/multibox/sandboxes/<name>.<id>.json`
+: The sandbox's OpenShell name and ID, token hash, repository, agent and provider.
 
 `$XDG_RUNTIME_DIR/multibox/`, or `/tmp/mbox-<uid>/` if `XDG_RUNTIME_DIR` isn't set
 : The daemon's socket (`daemon.sock`), lock file, and VMs' runtime files.

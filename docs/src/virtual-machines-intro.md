@@ -71,5 +71,5 @@ have created themselves. Code agents running within a sandbox automatically rece
 instructions about using VMs as standing instructions.
 
 MultiBox uses a daemon to be the parent of its virtual machine processes and to communicate with sandboxes.
-It is started as needed when running `mbox` commands from the host, but you may need to start
-it manually when using VMs from a sandbox using `mbox daemon run`.
+Sandbox creation starts it automatically. If it stops later, run `mbox daemon run` on the host
+to use the sandbox's VMs again.

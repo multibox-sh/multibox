@@ -43,10 +43,11 @@ process and talk to external programs (always through `src/exec.rs`):
 - **Sandbox creation** (`project.rs`, `sandbox/mod.rs`, `feature.rs`,
   `image.rs`): a sandbox's repository, agent and options are resolved into
   a list of features; the features generate a Containerfile and an
-  OpenShell network policy. The image is built with podman (skipped if one
-  with the same context hash exists), a daemon token is registered, and
-  `openshell sandbox create --detach --tty` starts it. The CLI then
-  attaches if requested. The image's entrypoint
+  OpenShell network policy. The CLI checks the local daemon, builds the
+  image with podman if its context changed, and passes a fresh token to
+  `openshell sandbox create --detach --tty -o json`. It registers the
+  returned OpenShell ID and the token hash over the daemon's Unix socket,
+  then attaches if requested. The image's entrypoint
   (`containers/sandbox/entrypoint.sh`) clones the repository and runs the
   agent in a loop.
 - **Interactive use** (`connect.rs`, `tui/`, `kitty.rs`, `list.rs`):
@@ -61,7 +62,7 @@ process and talk to external programs (always through `src/exec.rs`):
 The CLI doesn't run VMs itself, and is the only part that touches
 OpenShell providers, podman and kitty.
 
-### The daemon (`src/daemon/`, `src/vm/`)
+### The daemon (`src/daemon/`, `src/sandbox/`, `src/vm/`)
 
 `mbox daemon run`: one per user, the parent process of every VM.
 
@@ -70,10 +71,12 @@ OpenShell providers, podman and kitty.
   final reply; after which some requests turn the connection into a raw
   stream (to a VM port, or a VM's network link). `PROTOCOL_VERSION` makes
   mismatched clients fail clearly.
-- **Access** (`daemon/mod.rs`, `sandbox/registry.rs`): a unix socket in a
+- **Access** (`daemon/mod.rs`, `sandbox/table.rs`): a unix socket in a
   0700 directory for the host (`Scope::Host`, all VMs), and a TCP port for
   sandboxes, which must send their token first (`Scope::Sandbox`, only
   their own VMs, with quotas). Everything from a sandbox is untrusted.
+  The daemon loads registrations into a table keyed by OpenShell ID at
+  startup. Authentication and repository quota lookups use that table.
 - **VM manager** (`vm/manager.rs`): create, start, stop, restart, set,
   delete; quotas; and a reconcile loop that stops the VMs of sandboxes that
   aren't Ready and deletes those of sandboxes that are gone.
@@ -130,7 +133,7 @@ State that multibox maintains, which the user doesn't edit:
 | `images/<name>.json` | CLI | Which stored file an image name points to |
 | `images/<sha256>/` | CLI | An image file (read-only), and its raw conversion |
 | `vms/<vm>/` | daemon | A VM: `vm.json` (its record), disk, cloud-init ISO, logs (`serial.log`, backend and gvproxy logs), and `running.json` while it runs |
-| `sandboxes/<sandbox>.json` | CLI creates, daemon updates and removes | A sandbox's registration: token hash, repository, OpenShell id |
+| `sandboxes/<name>.<id>.json` | daemon | OpenShell name and ID, token hash, repository, agent and provider |
 | `policies/<sandbox>.yaml` | CLI | The sandbox's generated OpenShell policy |
 | `build/<image>/` | CLI | The build context a sandbox image was last built from |
 | `daemon.log` | daemon | The log of a daemon started in the background |
@@ -177,11 +180,12 @@ Blocking I/O and OS threads throughout; there is no async runtime.
   truth; and relay threads moving frames between the VM and gvproxy,
   restarting gvproxy (or, for a sandbox's VM, accepting a new link from the
   sandbox) when it goes away.
-- **Locking** (`vm/manager.rs`): operations on one VM are serialized by a
-  per-VM lock; operations on different VMs run in parallel. A quota lock
-  is held while checking a sandbox's limits and acting on them, so that
-  concurrent creates or starts can't both fit. Short-held mutexes guard
-  the in-memory tables (running, pending); a generation counter and
+- **Locking** (`vm/manager.rs`, `sandbox/table.rs`): a per-VM lock
+  serializes operations on one VM. Operations on different VMs run in
+  parallel. A quota lock covers checking and applying sandbox limits so
+  concurrent creates or starts can't both fit. Mutexes guard the running
+  and pending VM tables. The sandbox table's mutex also covers writes to
+  the registry so memory and disk stay in sync. A generation counter and
   condition variable wake the sandboxes' watch requests when VMs start or
   exit. Shutdown, startup and reconciling act on many VMs at once with
   scoped threads.
@@ -194,6 +198,9 @@ Blocking I/O and OS threads throughout; there is no async runtime.
 - Host CLI commands don't lock against each other: files are replaced
   atomically, and the last writer wins (e.g. two concurrent edits of
   `multibox.toml`).
+- The daemon is the sole writer of `sandboxes/`. The host CLI reads
+  registrations and matches both name and ID against OpenShell to find
+  sandboxes using an agent or provider.
 - The daemon owns `vms/`; host commands read VM records but change VMs
   only through daemon requests.
 - Sandbox state is OpenShell's. multibox doesn't watch it continuously:
