@@ -185,7 +185,7 @@ Blocking I/O and OS threads throughout; there is no async runtime.
   parallel. A quota lock covers checking and applying sandbox limits so
   concurrent creates or starts can't both fit. Mutexes guard the running
   and pending VM tables. The sandbox table's mutex also covers writes to
-  the registry so memory and disk stay in sync. A generation counter and
+  the registry and publication of sandbox-owned VMs. A generation counter and
   condition variable wake the sandboxes' watch requests when VMs start or
   exit. Shutdown, startup and reconciling act on many VMs at once with
   scoped threads.

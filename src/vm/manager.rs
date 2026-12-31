@@ -385,8 +385,7 @@ impl Manager {
             if let Some(owner) = &rec.owner {
                 self.check_create_quota(&config, owner)?;
             }
-            fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
-            write_record(dirs, &rec)?;
+            self.save_record(&rec)?;
         }
 
         say("Creating disk...");
@@ -408,6 +407,16 @@ impl Manager {
         Ok(Created {
             hostname: format!("{name}.{}", ssh_proxy::DOMAIN),
         })
+    }
+
+    /// The first write publishes the VM and reserves its quota and image
+    /// before provisioning. Later writes hold the same per-VM lock.
+    fn save_record(&self, rec: &VmRecord) -> Result<()> {
+        let save = || write_record(&self.dirs, rec);
+        match &rec.owner {
+            Some(owner) => self.sandboxes.publish(&owner.sandbox_id, save),
+            None => save(),
+        }
     }
 
     /// Check that `owner` may create another VM; the caller holds the quota lock.
@@ -484,7 +493,7 @@ impl Manager {
         }
         rec.memory_mib = memory_mib;
         rec.cpus = cpus;
-        write_record(&self.dirs, &rec)?;
+        self.save_record(&rec)?;
         let running = self.running(&rec.slug).is_some();
         let settings = format!("{} of memory and {cpus} CPUs", format_mib(memory_mib));
         say(&if running {
@@ -507,17 +516,22 @@ impl Manager {
             Some(owner) => Some(self.wait_for_network(rec, owner, say)?),
             None => None,
         };
+        let mut rec = rec.clone();
+        if !rec.provisioned && machine::finished_first_boot(&self.dirs, &rec) {
+            rec.provisioned = true;
+            self.save_record(&rec)?;
+        }
         let (mut child, relay, vm) = {
             let _quota = rec.owner.as_ref().map(|_| self.quota.lock().unwrap());
             if let Some(owner) = &rec.owner {
                 self.check_start_quota(owner, rec.memory_mib)?;
             }
             let machine::Launched {
-                child,
+                mut child,
                 relay,
                 stopper,
                 link,
-            } = machine::launch(&self.dirs, rec, link)?;
+            } = machine::launch(&self.dirs, &rec, link)?;
             let vm = Arc::new(RunningVm {
                 pid: child.id(),
                 stopper,
@@ -528,17 +542,32 @@ impl Manager {
                 exited: Mutex::new(false),
                 cond: Condvar::new(),
             });
-            self.running
-                .lock()
-                .unwrap()
-                .insert(rec.slug.clone(), vm.clone());
+            let publish = || {
+                self.running
+                    .lock()
+                    .unwrap()
+                    .insert(rec.slug.clone(), vm.clone());
+                Ok(())
+            };
+            if let Some(owner) = &rec.owner {
+                if let Err(e) = self.sandboxes.publish(&owner.sandbox_id, publish) {
+                    // Launch ran outside the table lock. We still own this
+                    // child and its relay, and no reaper has taken them.
+                    child.kill().context("Can't stop the unpublished VM")?;
+                    child.wait().context("Can't reap the unpublished VM")?;
+                    let _ = relay.join();
+                    machine::clear_running(&self.dirs, &rec);
+                    return Err(e);
+                }
+            } else {
+                publish()?;
+            }
             self.notify();
             (child, relay, vm)
         };
         say(&format!("Started VM ({} pid {})", rec.backend, vm.pid));
 
         let mgr = self.clone();
-        let rec = rec.clone();
         std::thread::spawn(move || {
             let status = child.wait();
             // The relay finishes once the VM's side of the network closes,
@@ -1002,6 +1031,19 @@ mod tests {
         // Deleting from a sandbox only reaches its own VMs.
         assert!(mgr.delete(&sbx, "old", &|_| {}).is_err());
         assert!(mgr.dirs.vm("old.mcp-a").exists());
+    }
+
+    #[test]
+    fn publishes_only_for_registered_owners() {
+        let (_tmp, dirs) = test_dirs();
+        let mgr = manager(dirs.clone());
+        let r = rec("vm.mcp-a", Some("id-1"));
+        assert!(mgr.save_record(&r).is_err());
+        assert!(!r.dir(&dirs).exists());
+
+        let reg = crate::sandbox::registry::test_registration("mcp-a", "id-1");
+        mgr.sandboxes.register(reg).unwrap();
+        mgr.save_record(&r).unwrap();
     }
 
     #[test]

@@ -57,6 +57,14 @@ impl SandboxTable {
         self.entries.lock().unwrap().get(id)?.repo.clone()
     }
 
+    /// Save an owned resource while its owner is active. The callback runs
+    /// under the table lock; prepare the resource and acquire its lock first.
+    pub(crate) fn publish<T>(&self, id: &str, save: impl FnOnce() -> Result<T>) -> Result<T> {
+        let entries = self.entries.lock().unwrap();
+        ensure!(entries.contains_key(id), "Sandbox {id} is no longer active");
+        save()
+    }
+
     pub(crate) fn ids(&self) -> Vec<String> {
         self.entries.lock().unwrap().keys().cloned().collect()
     }
