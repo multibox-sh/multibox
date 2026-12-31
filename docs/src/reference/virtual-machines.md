@@ -247,10 +247,11 @@ while the sandbox's network agent is running.)
 
 ### Lifecycle
 
-Every 30 seconds while it runs, the daemon checks the state of sandboxes that have VMs:
+At startup and every 30 seconds afterwards, the daemon checks registered sandboxes against OpenShell.
 
-- The VMs of a sandbox that isn't Ready (stopped, failed, ...) are stopped. Their disks are kept.
-- The VMs of a sandbox that has been deleted are deleted.
+- If a sandbox isn't Ready, the daemon stops its running VMs and keeps their disks.
+- When a sandbox is deleted, the daemon deletes its VMs. If cleanup fails, the daemon retries, including after a restart.
+- A new sandbox can reuse the deleted sandbox's name. If a VM name is still in use by the old sandbox, retry creating the VM after the next poll.
 
 ### Limits {#sandbox-vm-limits}
 
