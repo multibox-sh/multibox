@@ -45,7 +45,8 @@ process and talk to external programs (always through `src/exec.rs`):
   a list of features; the features generate a Containerfile and an
   OpenShell network policy. The image is built with podman (skipped if one
   with the same context hash exists), a daemon token is registered, and
-  `openshell sandbox create` starts it. The image's entrypoint
+  `openshell sandbox create --detach --tty` starts it. The CLI then
+  attaches if requested. The image's entrypoint
   (`containers/sandbox/entrypoint.sh`) clones the repository and runs the
   agent in a loop.
 - **Interactive use** (`connect.rs`, `tui/`, `kitty.rs`, `list.rs`):
@@ -196,8 +197,7 @@ Blocking I/O and OS threads throughout; there is no async runtime.
 - The daemon owns `vms/`; host commands read VM records but change VMs
   only through daemon requests.
 - Sandbox state is OpenShell's. multibox doesn't watch it continuously:
-  the daemon polls it to reconcile VMs, and the CLI polls it while waiting
-  for a sandbox to become Ready.
+  the daemon polls it to reconcile VMs.
 - In a sandbox, the network agent is a single instance (a lock file under
   `/tmp/mbox-net/`), started by any `mbox vm` command that finds it
   missing; it holds one watch connection to the daemon and runs threads
@@ -205,6 +205,4 @@ Blocking I/O and OS threads throughout; there is no async runtime.
 
 ### The CLI
 
-Mostly single-threaded and sequential. The exceptions are small helpers,
-such as the thread in `mbox sandbox create` that adds a kitty shell window
-once the sandbox is ready.
+Single-threaded and sequential.

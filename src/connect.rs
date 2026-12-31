@@ -72,7 +72,7 @@ pub fn connect(
         let (Target::Sandbox(name), None | Some(Session::Agent)) = (&target, session) else {
             bail!("--reconnect is only for attaching to a sandbox's agent");
         };
-        return keep_attached(&find_exe("openshell")?, name, None);
+        return keep_attached(&find_exe("openshell")?, name);
     }
     let find = |name: &str| match name {
         "mbox" => mbox_exe(),
@@ -84,14 +84,14 @@ pub fn connect(
 }
 
 /// An attach to a sandbox that has ended.
-pub struct Attached {
+struct Attached {
     /// The exit status (128 + the signal, for a signal).
-    pub code: i32,
-    pub lasted: Duration,
+    code: i32,
+    lasted: Duration,
 }
 
 impl Attached {
-    pub fn new(status: ExitStatus, lasted: Duration) -> Attached {
+    fn new(status: ExitStatus, lasted: Duration) -> Attached {
         let code = status
             .code()
             .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
@@ -135,34 +135,23 @@ fn next(attached: &Attached, quick: &mut u32) -> Next {
 /// Attach the terminal to sandbox `name`'s main process, and attach again
 /// after each detach, while the sandbox is Ready: for a terminal window
 /// that closes when the attach ends, where Ctrl-D (which OpenShell takes
-/// for a detach) would otherwise close it. `first` is an attach that has
-/// already ended (an attached `sandbox create`), if any. Returns the exit
-/// status of the last attach.
+/// for a detach) would otherwise close it. Returns the exit status of the last attach.
 ///
 /// Closing the window hangs up the terminal, and the kernel sends SIGHUP to
 /// mbox and openshell, which end them: mbox must never handle or ignore
 /// SIGHUP, or this would go on running without a terminal.
-pub fn keep_attached(openshell: &Path, name: &str, first: Option<Attached>) -> Result<i32> {
-    let attach = || -> Result<Attached> {
+pub fn keep_attached(openshell: &Path, name: &str) -> Result<i32> {
+    let mut quick = 0;
+    loop {
         let start = Instant::now();
         let status = command(&openshell::connect_argv(openshell, name))
             .status()
             .context("Failed to run openshell")?;
-        Ok(Attached::new(status, start.elapsed()))
-    };
-    let mut by_connect = first.is_none();
-    let mut attached = match first {
-        Some(a) => a,
-        None => attach()?,
-    };
-    let mut quick = 0;
-    loop {
+        let attached = Attached::new(status, start.elapsed());
         match next(&attached, &mut quick) {
             Next::Exit(code) => {
-                if by_connect {
-                    eprintln!("mbox: openshell sandbox connect exited with status {code}");
-                    hold();
-                }
+                eprintln!("mbox: openshell sandbox connect exited with status {code}");
+                hold();
                 return Ok(code);
             }
             Next::TooQuick => bail!("Attaching to sandbox '{name}' keeps ending at once"),
@@ -183,8 +172,6 @@ pub fn keep_attached(openshell: &Path, name: &str, first: Option<Attached>) -> R
         // The attach's replay of recent output usually draws over this at
         // once, but it says what's going on when reconnecting is slow.
         eprintln!("Detached; reconnecting (close the window to leave)");
-        attached = attach()?;
-        by_connect = true;
     }
 }
 
