@@ -25,7 +25,7 @@ use crate::daemon::log;
 use crate::daemon::protocol::{Created, NetVm, VmInfo, VmOptions, WATCH_INTERVAL, format_mib};
 use crate::openshell;
 use crate::paths::{Dirs, now};
-use crate::sandbox::{Sandbox, registry};
+use crate::sandbox::{Sandbox, table::SandboxTable};
 use crate::vmimage;
 
 /// Progress for the user, sent to the client.
@@ -142,11 +142,8 @@ impl Limits {
     }
 
     /// The limits for `owner`'s VMs.
-    fn for_owner(dirs: &Dirs, config: &Config, owner: &Owner) -> Result<Limits> {
-        Limits::load(
-            config,
-            registry::repo_of(dirs, &owner.sandbox_id)?.as_deref(),
-        )
+    fn for_owner(sandboxes: &SandboxTable, config: &Config, owner: &Owner) -> Result<Limits> {
+        Limits::load(config, sandboxes.repo_of(&owner.sandbox_id).as_deref())
     }
 }
 
@@ -184,6 +181,7 @@ struct PendingVm {
 }
 
 pub struct Manager {
+    sandboxes: Arc<SandboxTable>,
     dirs: Dirs,
     ops: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     running: Mutex<HashMap<String, Arc<RunningVm>>>,
@@ -199,8 +197,9 @@ pub struct Manager {
 }
 
 impl Manager {
-    pub fn new(dirs: Dirs) -> Arc<Manager> {
+    pub(crate) fn new(dirs: Dirs, sandboxes: Arc<SandboxTable>) -> Arc<Manager> {
         Arc::new(Manager {
+            sandboxes,
             dirs,
             ops: Mutex::default(),
             running: Mutex::default(),
@@ -328,7 +327,7 @@ impl Manager {
         let cpus = options.cpus.unwrap_or(DEFAULT_CPUS);
         check_resources(memory_mib, cpus)?;
         if let Scope::Sandbox(sandbox) = scope {
-            let repo = registry::repo_of(dirs, &sandbox.id)?;
+            let repo = self.sandboxes.repo_of(&sandbox.id);
             check_memory_limit(&Limits::load(&config, repo.as_deref())?, memory_mib)?;
         }
         if options.nested {
@@ -400,7 +399,7 @@ impl Manager {
 
     /// Check that `owner` may create another VM; the caller holds the quota lock.
     fn check_create_quota(&self, config: &Config, owner: &Owner) -> Result<()> {
-        let limits = Limits::for_owner(&self.dirs, config, owner)?;
+        let limits = Limits::for_owner(&self.sandboxes, config, owner)?;
         let owned: Vec<VmRecord> = records(&self.dirs)?
             .into_iter()
             .filter(|r| {
@@ -430,7 +429,7 @@ impl Manager {
     /// Check that `owner` may start a VM with `memory_mib`; the caller
     /// holds the quota lock.
     fn check_start_quota(&self, owner: &Owner, memory_mib: u64) -> Result<()> {
-        let limits = Limits::for_owner(&self.dirs, &Config::load(&self.dirs)?, owner)?;
+        let limits = Limits::for_owner(&self.sandboxes, &Config::load(&self.dirs)?, owner)?;
         let (count, used) = self
             .running
             .lock()
@@ -467,7 +466,7 @@ impl Manager {
         let cpus = cpus.unwrap_or(rec.cpus);
         check_resources(memory_mib, cpus)?;
         if let Some(owner) = &rec.owner {
-            let limits = Limits::for_owner(&self.dirs, &Config::load(&self.dirs)?, owner)?;
+            let limits = Limits::for_owner(&self.sandboxes, &Config::load(&self.dirs)?, owner)?;
             check_memory_limit(&limits, memory_mib)?;
         }
         rec.memory_mib = memory_mib;
@@ -776,7 +775,7 @@ impl Manager {
         }
         // Only act on owners observed before listing OpenShell. A sandbox
         // created during the list call may be missing from its response.
-        let registered = registry::all(&self.dirs)?;
+        let registered = self.sandboxes.ids();
         let vms = records(&self.dirs)?;
         if registered.is_empty() && vms.iter().all(|r| r.owner.is_none()) {
             return Ok(());
@@ -817,9 +816,9 @@ impl Manager {
                 log!("{}: {e:#}", rec.slug);
             }
         }
-        for reg in registered {
-            if !ids.contains(reg.sandbox_id.as_str())
-                && let Err(e) = registry::remove(&self.dirs, &reg)
+        for id in registered {
+            if !ids.contains(id.as_str())
+                && let Err(e) = self.sandboxes.remove(&id)
             {
                 log!("{e:#}");
             }
@@ -896,6 +895,11 @@ mod tests {
     use super::*;
     use crate::paths::test_dirs;
 
+    fn manager(dirs: Dirs) -> Arc<Manager> {
+        let sandboxes = SandboxTable::load(&dirs).unwrap();
+        Manager::new(dirs, Arc::new(sandboxes))
+    }
+
     fn sandbox(name: &str, id: &str) -> Scope {
         Scope::Sandbox(Sandbox {
             name: name.into(),
@@ -965,7 +969,7 @@ mod tests {
             fs::create_dir_all(dirs.vm(&r.slug)).unwrap();
             write_record(&dirs, &r).unwrap();
         }
-        let mgr = Manager::new(dirs);
+        let mgr = manager(dirs);
         let sbx = sandbox("mcp-a", "id-1");
         assert_eq!(mgr.resolve(&sbx, "vm").unwrap().slug, "vm.mcp-a");
         assert!(mgr.resolve(&sbx, "old").is_err());
@@ -999,10 +1003,10 @@ mod tests {
             fs::create_dir_all(dirs.vm(&r.slug)).unwrap();
             write_record(&dirs, &r).unwrap();
         }
-        let mgr = Manager::new(dirs.clone());
-        let registration = |id| registry::test_registration("mcp-a", id);
-        registry::register(&dirs, &registration("id-0")).unwrap();
-        registry::register(&dirs, &registration("id-1")).unwrap();
+        let mgr = manager(dirs.clone());
+        let registration = |id| crate::sandbox::registry::test_registration("mcp-a", id);
+        mgr.sandboxes.register(registration("id-0")).unwrap();
+        mgr.sandboxes.register(registration("id-1")).unwrap();
         let err = mgr
             .create(
                 &sandbox("mcp-a", "id-1"),
@@ -1016,7 +1020,7 @@ mod tests {
         assert!(err.to_string().contains("awaiting cleanup"));
         assert!(dirs.vm("old.mcp-a").exists());
         mgr.reconcile(|| {
-            registry::register(&dirs, &registration("id-2"))?;
+            mgr.sandboxes.register(registration("id-2"))?;
             Ok(vec![openshell::Sandbox {
                 id: "id-1".into(),
                 name: "mcp-a".into(),
@@ -1028,10 +1032,7 @@ mod tests {
         assert!(!dirs.vm("old.mcp-a").exists());
         assert!(dirs.vm("host-vm").exists());
         for (id, present) in [("id-0", false), ("id-1", true), ("id-2", true)] {
-            assert_eq!(
-                registry::authenticate(&dirs, id).unwrap().is_some(),
-                present
-            );
+            assert_eq!(mgr.sandboxes.authenticate(id).is_some(), present);
         }
     }
 
@@ -1109,7 +1110,7 @@ mod tests {
     #[test]
     fn quota_memory() {
         let (_tmp, dirs) = test_dirs();
-        let mgr = Manager::new(dirs);
+        let mgr = manager(dirs);
         let owner = Owner {
             sandbox_id: "id-1".into(),
             sandbox_name: "mcp-a".into(),
@@ -1154,7 +1155,7 @@ mod tests {
         let (_tmp, dirs) = test_dirs();
         let mut config = Config::load(&dirs).unwrap();
         config.set("sandbox_vms.max_count", "1").unwrap();
-        let mgr = Manager::new(dirs.clone());
+        let mgr = manager(dirs.clone());
         let owner = Owner {
             sandbox_id: "id-1".into(),
             sandbox_name: "mcp-a".into(),

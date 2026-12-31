@@ -1,6 +1,7 @@
 //! Sandbox creation and registration.
 
 pub(crate) mod registry;
+pub(crate) mod table;
 
 use std::collections::HashSet;
 use std::io::IsTerminal;

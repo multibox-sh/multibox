@@ -62,7 +62,7 @@ process and talk to external programs (always through `src/exec.rs`):
 The CLI doesn't run VMs itself, and is the only part that touches
 OpenShell providers, podman and kitty.
 
-### The daemon (`src/daemon/`, `src/vm/`)
+### The daemon (`src/daemon/`, `src/sandbox/`, `src/vm/`)
 
 `mbox daemon run`: one per user, the parent process of every VM.
 
@@ -71,10 +71,12 @@ OpenShell providers, podman and kitty.
   final reply; after which some requests turn the connection into a raw
   stream (to a VM port, or a VM's network link). `PROTOCOL_VERSION` makes
   mismatched clients fail clearly.
-- **Access** (`daemon/mod.rs`, `sandbox/registry.rs`): a unix socket in a
+- **Access** (`daemon/mod.rs`, `sandbox/table.rs`): a unix socket in a
   0700 directory for the host (`Scope::Host`, all VMs), and a TCP port for
   sandboxes, which must send their token first (`Scope::Sandbox`, only
   their own VMs, with quotas). Everything from a sandbox is untrusted.
+  The daemon loads registrations into a table keyed by OpenShell ID at
+  startup. Authentication and repository quota lookups use that table.
 - **VM manager** (`vm/manager.rs`): create, start, stop, restart, set,
   delete; quotas; and a reconcile loop that stops the VMs of sandboxes that
   aren't Ready and deletes those of sandboxes that are gone.
@@ -178,11 +180,12 @@ Blocking I/O and OS threads throughout; there is no async runtime.
   truth; and relay threads moving frames between the VM and gvproxy,
   restarting gvproxy (or, for a sandbox's VM, accepting a new link from the
   sandbox) when it goes away.
-- **Locking** (`vm/manager.rs`): operations on one VM are serialized by a
-  per-VM lock; operations on different VMs run in parallel. A quota lock
-  is held while checking a sandbox's limits and acting on them, so that
-  concurrent creates or starts can't both fit. Short-held mutexes guard
-  the in-memory tables (running, pending); a generation counter and
+- **Locking** (`vm/manager.rs`, `sandbox/table.rs`): a per-VM lock
+  serializes operations on one VM. Operations on different VMs run in
+  parallel. A quota lock covers checking and applying sandbox limits so
+  concurrent creates or starts can't both fit. Mutexes guard the running
+  and pending VM tables. The sandbox table's mutex also covers writes to
+  the registry so memory and disk stay in sync. A generation counter and
   condition variable wake the sandboxes' watch requests when VMs start or
   exit. Shutdown, startup and reconciling act on many VMs at once with
   scoped threads.

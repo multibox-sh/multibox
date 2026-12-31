@@ -68,7 +68,7 @@ fn path(dirs: &Dirs, name: &str, id: &str) -> PathBuf {
 }
 
 /// Read `<name>.<id>.json` files. Report and skip invalid records.
-pub(crate) fn all(dirs: &Dirs) -> Result<Vec<Registration>> {
+pub(super) fn all(dirs: &Dirs) -> Result<Vec<Registration>> {
     let entries = match fs::read_dir(dirs.data.join("sandboxes")) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -105,7 +105,7 @@ pub(super) fn save(dirs: &Dirs, reg: &Registration) -> Result<()> {
     write_json(&path(dirs, &reg.name, &reg.sandbox_id), reg)
 }
 
-pub(crate) fn remove(dirs: &Dirs, reg: &Registration) -> Result<()> {
+pub(super) fn remove(dirs: &Dirs, reg: &Registration) -> Result<()> {
     match fs::remove_file(path(dirs, &reg.name, &reg.sandbox_id)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -124,38 +124,6 @@ pub(crate) fn remove(dirs: &Dirs, reg: &Registration) -> Result<()> {
         reg.sandbox_id
     );
     Ok(())
-}
-
-/// Serialize the check and save across host registration requests. Each
-/// OpenShell ID can register once, even if two requests arrive together.
-pub(crate) fn register(dirs: &Dirs, reg: &Registration) -> Result<()> {
-    static REGISTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = REGISTER.lock().unwrap();
-    ensure!(
-        !all(dirs)?.iter().any(|r| r.sandbox_id == reg.sandbox_id),
-        "Sandbox ID '{}' is already registered",
-        reg.sandbox_id
-    );
-    save(dirs, reg)
-}
-
-pub(crate) fn authenticate(dirs: &Dirs, token: &str) -> Result<Option<Sandbox>> {
-    let digest = token_hash(token);
-    // Check every registration so timing doesn't depend on which one matches.
-    let mut found = None;
-    for reg in all(dirs)? {
-        if reg.matches_token(&digest) {
-            found = Some(reg.sandbox());
-        }
-    }
-    Ok(found)
-}
-
-pub(crate) fn repo_of(dirs: &Dirs, id: &str) -> Result<Option<String>> {
-    Ok(all(dirs)?
-        .into_iter()
-        .find(|r| r.sandbox_id == id)
-        .and_then(|r| r.repo))
 }
 
 /// Registered users of an agent or provider, in OpenShell's name order.
@@ -219,24 +187,5 @@ mod tests {
         .unwrap();
         fs::write(folder.join("broken.id-2.json"), "invalid json").unwrap();
         assert_eq!(all(&dirs).unwrap(), [reg]);
-    }
-
-    #[test]
-    fn registrations_with_the_same_name() {
-        let (_tmp, dirs) = test_dirs();
-        let old = test_registration("task", "id-1");
-        let mut new = test_registration("task", "id-2");
-        new.repo = Some("new-repo".into());
-        register(&dirs, &old).unwrap();
-        register(&dirs, &new).unwrap();
-        assert!(register(&dirs, &new).is_err());
-        assert!(register(&dirs, &test_registration("different", "id-2")).is_err());
-        assert_eq!(repo_of(&dirs, "id-1").unwrap(), None);
-        assert_eq!(repo_of(&dirs, "id-2").unwrap(), new.repo);
-        assert_eq!(authenticate(&dirs, "id-1").unwrap(), Some(old.sandbox()));
-        remove(&dirs, &old).unwrap();
-        remove(&dirs, &old).unwrap();
-        assert!(authenticate(&dirs, "id-1").unwrap().is_none());
-        assert_eq!(authenticate(&dirs, "id-2").unwrap(), Some(new.sandbox()));
     }
 }
