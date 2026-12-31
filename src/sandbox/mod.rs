@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -13,7 +14,8 @@ use crate::agent::AgentType;
 use crate::argv;
 use crate::config::Config;
 use crate::connect;
-use crate::daemon::protocol::{ADDR_ENV, DAEMON_PORT, TOKEN_ENV};
+use crate::daemon::client::host_request;
+use crate::daemon::protocol::{ADDR_ENV, DAEMON_PORT, Registration, Request, Status, TOKEN_ENV};
 use crate::exec::{Argv, command, echo, find_exe, hold, mbox_exe, run};
 use crate::feature::{self, Feature};
 use crate::image::{ENTRYPOINT, ensure_image};
@@ -27,6 +29,13 @@ use crate::vm::cloudinit::fedora_mirror;
 /// The host, as seen from a sandbox. (`host.containers.internal` is in the
 /// sandbox's `/etc/hosts`, so network policy can't match it by name.)
 const SANDBOX_HOST: &str = "host.openshell.internal";
+
+/// An OpenShell sandbox's name and immutable ID.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Sandbox {
+    pub name: String,
+    pub id: String,
+}
 
 pub struct Identity {
     pub name: String,
@@ -106,6 +115,8 @@ pub fn create_argv(
         policy,
         "--detach",
         "--tty",
+        "-o",
+        "json",
     ];
     if let Some(repo) = &spec.repo {
         args.extend(argv!["--provider", repo::provider_name(&repo.name)]);
@@ -179,6 +190,31 @@ pub enum Attach {
     Detach,
 }
 
+/// Register precisely the sandbox returned by create, even if its name is
+/// reused before the daemon gets the request.
+fn register_created(dirs: &Dirs, spec: &Spec, token: &str, output: &[u8]) -> Result<()> {
+    let created: Sandbox = serde_json::from_slice(output)
+        .context("Can't read the sandbox identity from OpenShell's create response")?;
+    if created.name != spec.name() {
+        bail!(
+            "Unexpected sandbox name '{}' in the create response",
+            created.name
+        );
+    }
+    let agent = spec.chosen_agent();
+    let registration = Registration {
+        name: created.name,
+        sandbox_id: created.id,
+        token_sha256: registry::token_hash(token),
+        repo: spec.repo.as_ref().map(|r| r.name.clone()),
+        agent: agent.map(|a| a.name.clone()),
+        provider: agent
+            .and_then(|a| a.provider.as_ref())
+            .map(|p| p.name.clone()),
+    };
+    host_request(dirs, Request::RegisterSandbox { registration })
+}
+
 /// Create the sandbox and attach to its main process if requested.
 pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     // Attached without a terminal, openshell would wait for good: the main
@@ -209,6 +245,8 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     };
 
     let dirs = Dirs::from_env()?;
+    // Start or check the local daemon before building an image or creating a sandbox.
+    let _: Status = host_request(&dirs, Request::Status)?;
     let config = Config::load(&dirs)?;
     let mirror = fedora_mirror(&config)?;
     let features = spec.features()?;
@@ -222,18 +260,9 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
     } else {
         Some(git_identity()?)
     };
-    // The registry is on disk, so the daemon needn't be running for this.
-    let agent = spec.chosen_agent();
-    let uses = registry::Uses {
-        repo: spec.repo.as_ref().map(|r| r.name.clone()),
-        agent: agent.map(|a| a.name.clone()),
-        provider: agent
-            .and_then(|a| a.provider.as_ref())
-            .map(|p| p.name.clone()),
-    };
     let daemon = DaemonAccess {
         port: DAEMON_PORT,
-        token: registry::register(&dirs, &spec.name(), uses)?,
+        token: registry::new_token()?,
     };
     let name = spec.name();
     let args = create_argv(
@@ -245,7 +274,13 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
         &daemon,
     );
     echo(&redact(&args, &daemon.token));
-    let status = command(&args).status().context("Failed to run openshell")?;
+    // Keep the JSON response private. OpenShell reports progress on stderr.
+    let output = command(&args)
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("Failed to run openshell sandbox create")?;
+    let status = output.status;
     if !status.success() {
         let code = status
             .code()
@@ -256,6 +291,14 @@ pub fn create_sandbox(spec: &Spec, attach: Attach) -> Result<i32> {
         }
         return Ok(code);
     }
+
+    register_created(&dirs, spec, &daemon.token, &output.stdout).with_context(|| {
+        format!(
+            "OpenShell created sandbox '{name}', but mbox could not confirm registration. \
+             Inspect it with 'openshell sandbox get {name}' and remove it with \
+             'openshell sandbox delete {name}' if needed"
+        )
+    })?;
 
     if attach == Attach::Detach {
         println!("Connect with: mbox connect {name}");
@@ -327,7 +370,7 @@ mod tests {
         assert_eq!(
             display(&args),
             "openshell sandbox create --from localhost/mbox-linux-mcp-server-claude-code \
-             --policy /p/mcp-fix.yaml --detach --tty --provider github-linux-mcp-server --provider enmaas \
+             --policy /p/mcp-fix.yaml --detach --tty -o json --provider github-linux-mcp-server --provider enmaas \
              --env 'GIT_AUTHOR_NAME=A B' --env GIT_AUTHOR_EMAIL=a@example.com \
              --env 'GIT_COMMITTER_NAME=A B' --env GIT_COMMITTER_EMAIL=a@example.com \
              --env SBOX_AGENT=claude-code --env SBOX_INFERENCE=redhat-enmaas \

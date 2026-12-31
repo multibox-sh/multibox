@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on incompatible changes; the daemon refuses other versions.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Requests are small; don't read unbounded lines.
 const MAX_LINE: u64 = 64 * 1024;
 /// Tokens are 64 hex digits; allow some slack, but not much, since the
@@ -72,6 +72,10 @@ pub struct Envelope {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Request {
+    /// Host only. Record the identity returned by OpenShell after creation.
+    RegisterSandbox {
+        registration: Registration,
+    },
     /// Returns [`Vec<VmInfo>`].
     List,
     /// The images VMs can be created from. Returns [`Vec<ImageSummary>`].
@@ -127,6 +131,20 @@ pub enum Request {
     Shutdown,
     /// Returns [`Status`].
     Status,
+}
+
+/// A created sandbox's OpenShell identity, token hash and configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registration {
+    pub name: String,
+    pub sandbox_id: String,
+    pub token_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 /// Settings for a new VM; unset ones get the daemon's defaults.

@@ -148,6 +148,16 @@ pub fn request<T: DeserializeOwned>(dirs: &Dirs, request: Request) -> Result<T> 
     Ok(serde_json::from_value(value)?)
 }
 
+/// Make a host-only request over the local Unix socket.
+pub(crate) fn host_request<T: DeserializeOwned>(dirs: &Dirs, request: Request) -> Result<T> {
+    let stream = match try_connect_local(dirs)? {
+        Some(stream) => stream,
+        None => start(dirs)?,
+    };
+    let (value, _) = exchange(Conn::Unix(stream), request)?;
+    Ok(serde_json::from_value(value)?)
+}
+
 /// Whether requests go to a daemon on the host from a sandbox.
 pub fn is_remote() -> bool {
     remote().is_ok_and(|r| r.is_some())

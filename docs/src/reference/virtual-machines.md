@@ -214,7 +214,8 @@ The sandbox's image includes the `*.mbox.test` ssh configuration, and the sandbo
 own ssh key (`~/.ssh/id_ed25519` in the sandbox, generated on first use) is the authorized key
 in its VMs. The agent's instructions in the sandbox describe how to use VMs.
 
-The daemon must already be running on the host: a sandbox can't start it.
+`mbox sandbox create` starts the host daemon. If it stops later, restart it on the host
+with `mbox daemon run`.
 
 ### How it works
 

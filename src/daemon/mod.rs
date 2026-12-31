@@ -3,18 +3,17 @@
 //! It listens on a unix socket in the runtime directory (whose 0700 mode is
 //! the access control) for the host, and on a TCP port for sandboxes, which
 //! authenticate with their token (see [`registry`]). It serves one request
-//! per connection (see [`protocol`]), each on its own thread. When it exits, on SIGTERM, SIGINT
-//! or SIGHUP or a [`Request::Shutdown`], it stops all its VMs first. At
+//! per connection (see [`protocol`]), each on its own thread. When it exits,
+//! on SIGTERM, SIGINT or SIGHUP or a [`Request::Shutdown`], it stops its VMs. At
 //! startup it stops VMs left behind by a daemon that crashed.
 //!
-//! `mbox daemon run` and `mbox vm` commands start it in the background
-//! (detached, logging to `daemon.log`); `mbox daemon run --foreground` runs
-//! it in the foreground.
+//! Sandbox creation, host VM commands and `mbox daemon run` start it in the
+//! background, logging to `daemon.log`. Use `mbox daemon run --foreground` to
+//! run it in the foreground.
 
 pub mod client;
 pub mod conn;
 pub mod protocol;
-use crate::sandbox::registry;
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -31,6 +30,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::paths::Dirs;
+use crate::sandbox::registry;
 use crate::vm::manager::{Manager, Scope};
 use conn::Conn;
 use protocol::{
@@ -132,12 +132,9 @@ pub fn run(dirs: Dirs) -> Result<()> {
 fn reconcile_loop(mgr: &Manager) {
     let mut last_error = None;
     loop {
-        let result = mgr.has_sandbox_state().and_then(|any| {
-            if !any {
-                return Ok(());
-            }
+        let result = mgr.reconcile(|| {
             let openshell = crate::exec::find_exe("openshell")?;
-            mgr.reconcile(&crate::openshell::list_sandboxes(&openshell)?)
+            crate::openshell::list_sandboxes(&openshell)
         });
         // Report a persistent problem once, not every time.
         let error = result.err().map(|e| format!("{e:#}"));
@@ -280,7 +277,10 @@ fn handle(
         });
     }
     if let Scope::Sandbox(sandbox) = &scope {
-        if matches!(env.request, Request::Shutdown | Request::Status) {
+        if matches!(
+            env.request,
+            Request::Shutdown | Request::Status | Request::RegisterSandbox { .. }
+        ) {
             return send(&Reply::Error {
                 message: "Not allowed from a sandbox".into(),
             });
@@ -357,6 +357,9 @@ fn handle(
             shutdown(mgr, sock, || {
                 let _ = finish(ok(()));
             })
+        }
+        Request::RegisterSandbox { registration } => {
+            finish(registry::register(mgr.dirs(), &registration).and_then(ok))
         }
         Request::List => finish(mgr.list(scope).and_then(ok)),
         Request::ListImages => finish(crate::vmimage::summaries(mgr.dirs()).and_then(ok)),

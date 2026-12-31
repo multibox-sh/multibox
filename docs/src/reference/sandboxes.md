@@ -44,6 +44,8 @@ whatever was given on the command line; it doesn't support `--no-repo`.
 Without `--detach`, a terminal is needed. Creating the sandbox's image can take some
 minutes the first time, or after its features change (see [Images](repository-features.md#images)).
 
+Sandbox creation starts the [daemon](daemon.md) if needed.
+
 ### `sandbox build-image` {#sandbox-build-image}
 
 Build a sandbox image if it's out of date, and print its name.
